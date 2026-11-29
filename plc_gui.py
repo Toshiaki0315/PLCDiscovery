@@ -607,7 +607,7 @@ class PLCScannerApp(SettingsTabsMixin):
         ttk.Radiobutton(enc, text="Shift-JIS", value="shift-jis", variable=self.var_encoding).pack(side=tk.LEFT)
         ttk.Checkbutton(
             out,
-            text="三菱（SLMP）の X/Y/B/W は16進数のアドレスも出力する（例: X31 → X1F。CSV の address_hex 列と一覧表）",
+            text="三菱（SLMP）の X/Y/B/W は16進数のアドレスも出力する（例: X31 → X1F。CSV の address_hex 列・一覧表・調査サマリの範囲）",
             variable=self.var_hex_addresses,
             command=self._refresh_data_tree,
         ).grid(row=2, column=1, columnspan=2, sticky=tk.W, pady=(6, 0))

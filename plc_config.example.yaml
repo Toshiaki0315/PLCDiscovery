@@ -133,7 +133,18 @@ output:
   #   utf-8     = UTF-8 without BOM (for other tools)
   #   shift-jis = CP932; characters it cannot represent are written as "?"
   encoding: utf-8-sig
-  
+
+  # Mitsubishi (SLMP) X/Y/B/W numbers also in hexadecimal as in GX Works
+  # (X31 -> X1F): an address_hex column in the data CSVs (the address
+  # column stays decimal) and hexadecimal ranges in scan_summary /
+  # readable_ranges
+  hex_addresses: false
+
+  # CSV files of periodic scans:
+  #   per_cycle = one file per cycle
+  #   daily     = every cycle appended to one file per day and PLC
+  periodic_csv: per_cycle
+
   # SQLite database output (optional)
   database:
     # Enable/disable database output

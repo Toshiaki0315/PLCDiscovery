@@ -239,9 +239,9 @@ Examples:
         "--hex-addresses",
         action="store_true",
         default=None,
-        help="Add an address_hex column to SLMP data CSVs with X/Y/B/W numbers in hexadecimal "
-        "as in GX Works (X31 -> X1F); addresses stay decimal "
-        "(default: output.hex_addresses from --config, otherwise off)",
+        help="Show SLMP X/Y/B/W numbers in hexadecimal as in GX Works (X31 -> X1F): an address_hex "
+        "column in the data CSVs (the address column stays decimal) and hexadecimal ranges in "
+        "scan_summary / readable_ranges (default: output.hex_addresses from --config, otherwise off)",
     )
 
     parser.add_argument(

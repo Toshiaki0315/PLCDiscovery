@@ -76,6 +76,11 @@ DEFAULT_CONFIG = {
         "directory": "./plc_scan_results",
         # "utf-8-sig" (UTF-8 with BOM, opens correctly in Excel), "utf-8" or "shift-jis"
         "encoding": "utf-8-sig",
+        # SLMP X/Y/B/W also in hexadecimal: address_hex column of the data
+        # CSVs, ranges of scan_summary / readable_ranges
+        "hex_addresses": False,
+        # Periodic scans: "per_cycle" (one CSV per cycle) or "daily" (one per day and PLC)
+        "periodic_csv": "per_cycle",
         "format": "csv",  # accepted for older files; not used (output is CSV)
         "include_timestamp": True,  # accepted for older files; not used
     },
