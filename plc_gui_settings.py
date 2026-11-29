@@ -287,14 +287,17 @@ class SettingsTabsMixin:
                     raise ValueError(f"名前「{name}」はすでに使われています。")
                 if not url.lower().startswith(("http://", "https://")):
                     raise ValueError("URL は http:// または https:// で始めてください。")
-                timeout = float(v_timeout.get())
-                retry = int(v_retry.get())
+                number_error = "タイムアウトは正の数、送信回数は 1 以上の整数にしてください。"
+                try:
+                    timeout = float(v_timeout.get())
+                    retry = int(v_retry.get())
+                except ValueError:
+                    # float("abc") explains itself in English: show the hint instead
+                    raise ValueError(number_error) from None
                 if not math.isfinite(timeout) or timeout <= 0 or retry < 1:
-                    raise ValueError
+                    raise ValueError(number_error)
             except ValueError as e:
-                messagebox.showwarning(
-                    "入力エラー", str(e) or "タイムアウトは正の数、送信回数は 1 以上の整数にしてください。", parent=win
-                )
+                messagebox.showwarning("入力エラー", str(e), parent=win)
                 return
             result.update(current)  # keep keys this dialog does not edit (e.g. format, headers)
             result.update(

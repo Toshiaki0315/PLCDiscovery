@@ -292,6 +292,53 @@ def test_gui_single_read_offline_saves_comm_errors(monkeypatch, tmp_path, mode, 
     assert {p.status for p in data[0][1]} == {StatusCode.NG_COMM_ERROR}
     files = list(tmp_path.glob("plc_data_*.csv"))
     assert len(files) == 1 and str(files[0]) in str(error.value)
+    # The survey summary lists the PLC as not read, as the CLI does
+    summaries = list(tmp_path.glob("scan_summary_*.csv"))
+    assert len(summaries) == 1
+    text = summaries[0].read_text(encoding="utf-8-sig")
+    assert "10.0.0.1" in text and "SLMP" in text
+
+
+@pytest.mark.parametrize("mode, expected", [("range", ["D0", "D1", "D2"]), ("full", ["(full scan)"])])
+def test_gui_undetected_protocol_saves_comm_errors_and_summary(monkeypatch, tmp_path, mode, expected):
+    plc_gui = _import_gui(monkeypatch)
+    monkeypatch.setattr(plc_gui, "FULL_SCAN_ADDRESS", "(full scan)")
+
+    class NoAnswer:
+        def __init__(self, config, port=None):
+            pass
+
+        async def _probe_host(self, ip):
+            return None
+
+    monkeypatch.setattr(plc_gui, "PLCDiscovery", NoAnswer)
+    app = MagicMock()
+    posted = []
+    app._post = lambda *item: posted.append(item)
+    with pytest.raises(RuntimeError) as error:
+        asyncio.run(
+            plc_gui.PLCScannerApp._collect_job(
+                app,
+                NetworkConfig(),
+                "10.0.0.1",
+                None,
+                None,
+                mode,
+                DeviceType.D,
+                0,
+                2,
+                0,
+                None,
+                None,
+                CSVExporter(str(tmp_path)),
+            )
+        )
+    data = [item for item in posted if item[0] == "data"]
+    assert [p.address for p in data[0][1]] == expected
+    assert {p.status for p in data[0][1]} == {StatusCode.NG_COMM_ERROR}
+    files = list(tmp_path.glob("plc_data_*.csv"))
+    assert len(files) == 1 and str(files[0]) in str(error.value)
+    assert len(list(tmp_path.glob("scan_summary_*.csv"))) == 1
 
 
 def _import_async_worker(monkeypatch):

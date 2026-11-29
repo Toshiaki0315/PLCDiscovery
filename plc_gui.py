@@ -26,13 +26,13 @@ import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from typing import Any, Callable, Coroutine, Dict, List, Optional, Sequence
+from typing import Any, Callable, Coroutine, Dict, List, Optional, Sequence, Tuple
 
 from plc_discovery import settings_file
 from plc_discovery.audit_log import get_audit_logger
 from plc_discovery.broadcast_discovery import BroadcastDiscovery
 from plc_discovery.cli_args import parse_discover_ports, parse_tag_list
-from plc_discovery.collector import PLCDataCollector, unreached_points
+from plc_discovery.collector import FULL_SCAN_ADDRESS, PLCDataCollector, unreached_points
 from plc_discovery.config import (
     MAX_RANGE_POINTS,
     PROTOCOL_PORTS,
@@ -59,6 +59,7 @@ from plc_discovery.scan_runner import (
 from plc_discovery.thresholds import Threshold, ThresholdMonitor, parse_thresholds
 from plc_discovery.utils import (
     MAX_IP_RANGE_HOSTS,
+    get_timestamp,
     ip_range_error,
     melsec_address,
     success_rate_text,
@@ -97,6 +98,30 @@ BYTE_ORDER_LABELS = {
 # ---------------------------------------------------------------------------
 # バックグラウンド処理（通信用ワーカー）
 # ---------------------------------------------------------------------------
+
+
+def save_unreached(
+    plc: PLCInfo, exporter: CSVExporter, items: Optional[List[ScanItem]]
+) -> Tuple[List[DataPoint], Optional[str]]:
+    """
+    A PLC that could not be connected (or whose protocol was not detected):
+    every requested address as NG_COMM_ERROR in the data CSV, and its row in
+    scan_summary, as the CLI writes them. A full scan without a protocol has
+    no ranges: one row for the whole scan. Returns (points, data CSV path).
+    """
+    unread = unreached_points(plc.protocol, items) or [
+        DataPoint(address=FULL_SCAN_ADDRESS, status=StatusCode.NG_COMM_ERROR, timestamp=get_timestamp())
+    ]
+    saved = ResultWriter(plc, exporter).export_points(unread)
+    try:
+        exporter.export_survey_summary([(plc.ip_address, plc, unread, None)])
+    except Exception as e:  # データの CSV は保存済み
+        logging.error(f"スキャンのまとめを保存できませんでした: {e}")
+    return unread, saved
+
+
+def _unreached_stats(points: List[DataPoint]) -> Dict[str, Any]:
+    return {"total_points": len(points), "success_count": 0, "success_rate": success_rate_text(0, len(points))}
 
 
 class AsyncWorker:
@@ -1072,6 +1097,10 @@ class PLCScannerApp(SettingsTabsMixin):
     ) -> None:
         """指定PLCに接続してデータを読み取り、CSVに保存する（周期実行時は停止まで繰り返す）"""
         outputs = outputs or JobOutputs(None, None)
+        # The requested ranges / tags (None: full scan), shared with the CLI
+        items: Optional[List[ScanItem]] = (
+            None if mode == "full" else ([TagRange(tags)] if tags else [DeviceRange(device_type, start, end)])
+        )
         # プロトコル決定（自動検出または手動指定）
         if protocol is None:
             self._post("status", f"{ip} のプロトコルを自動検出中...")
@@ -1083,19 +1112,21 @@ class PLCScannerApp(SettingsTabsMixin):
                 plc = detected
                 logging.info(f"プロトコルを検出しました: {detected.protocol.name}")
             else:
+                unread, saved = save_unreached(PLCInfo(ip_address=ip), exporter, items)
+                self._last_protocol = None
+                self._post("data", unread, _unreached_stats(unread), saved, None, 1)
                 await outputs.notify(lambda n: n.notify_error(f"{ip}: no PLC protocol answered", plc_ip=ip))
-                raise RuntimeError(
+                message = (
                     f"{ip} のプロトコルを検出できませんでした。\n"
                     "PLCの電源・ネットワーク接続を確認するか、プロトコルを手動で選択してください。"
                 )
+                if saved:
+                    message += f"\n\n読めなかったアドレスを NG_COMM_ERROR として保存しました:\n{saved}"
+                raise RuntimeError(message)
         else:
             # SLMP の 4E フレーム・ASCII コードは、接続するときにハンドラが判別する
             plc = PLCInfo(ip_address=ip, protocol=protocol, port=port or PROTOCOL_PORTS.get(protocol))
 
-        # The requested ranges / tags (None: full scan), shared with the CLI
-        items: Optional[List[ScanItem]] = (
-            None if mode == "full" else ([TagRange(tags)] if tags else [DeviceRange(device_type, start, end)])
-        )
         protocol_name = plc.protocol_label or "UNKNOWN"
         collector = PLCDataCollector(plc, config)
         collector.set_progress_callback(self._progress_cb)
@@ -1106,15 +1137,9 @@ class PLCScannerApp(SettingsTabsMixin):
                 await collector.disconnect()
                 # Still save every requested address as NG_COMM_ERROR (CSV and
                 # table), so the result shows what could not be read
-                unread = unreached_points(plc.protocol, items)
+                unread, saved = save_unreached(plc, exporter, items)
                 self._last_protocol = plc.protocol
-                saved = ResultWriter(plc, exporter).export_points(unread)
-                stats = {
-                    "total_points": len(unread),
-                    "success_count": 0,
-                    "success_rate": success_rate_text(0, len(unread)),
-                }
-                self._post("data", unread, stats, saved, None, 1)
+                self._post("data", unread, _unreached_stats(unread), saved, None, 1)
                 await outputs.notify(
                     lambda n: n.notify_error(f"Failed to connect to {ip}:{plc.port} ({protocol_name})", plc_ip=ip)
                 )
