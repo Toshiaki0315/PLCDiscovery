@@ -1178,6 +1178,18 @@ class PLCScannerApp(SettingsTabsMixin):
         cycles_written = 0
         # A read is under way (not waiting for the next cycle)
         reading = False
+
+        def write_summary(points: List[DataPoint]) -> None:
+            # 調査用のまとめ（読めた範囲・応答時間）: scan_summary / readable_ranges.
+            # Statistics of every cycle; also when stopped, as the CLI writes it
+            summary = collector.get_statistics()
+            if not interval:  # periodic: left empty, as the CLI writes it
+                summary["scan_seconds"] = round(loop.time() - job_started, 1)
+            try:
+                exporter.export_survey_summary([(ip, plc, points, summary)])
+            except Exception as e:  # データの CSV は保存済み
+                logging.error(f"スキャンのまとめを保存できませんでした: {e}")
+
         try:
             while True:
                 iteration += 1
@@ -1205,13 +1217,7 @@ class PLCScannerApp(SettingsTabsMixin):
                     self._post("data", points, collector.get_statistics(), path, denied_path, iteration)
 
                 if not interval:
-                    # 調査用のまとめ（読めた範囲・応答時間）: scan_summary / readable_ranges
-                    summary = collector.get_statistics()
-                    summary["scan_seconds"] = round(loop.time() - job_started, 1)
-                    try:
-                        exporter.export_survey_summary([(ip, plc, points, summary)])
-                    except Exception as e:  # データの CSV は保存済み
-                        logging.error(f"スキャンのまとめを保存できませんでした: {e}")
+                    write_summary(points)
                     break
 
                 # Periodic monitoring: an error notification when the PLC stops
@@ -1243,6 +1249,10 @@ class PLCScannerApp(SettingsTabsMixin):
                 points, path, denied_path = runner.save_partial(collector, writer)
                 if points:
                     self._post("data", points, collector.get_statistics(), path, denied_path, iteration)
+            if points:
+                # What was read before the stop (a periodic run: its last
+                # cycle) - a stopped full scan or monitoring is still surveyed
+                write_summary(points)
             await collector.disconnect()
             await runner.drain()  # notifications a slow webhook is still receiving
             await PLCScannerApp._notify_collect_done(

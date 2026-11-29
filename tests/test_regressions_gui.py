@@ -556,6 +556,9 @@ def test_stopped_single_scan_keeps_what_it_read(tmp_path):
     files = list(tmp_path.glob("plc_data_*.csv"))
     assert len(files) == 1  # was no file at all
     assert len(files[0].read_text(encoding="utf-8-sig").splitlines()) == len(shown[0]) + 1
+    # The survey summary of what was read (the CLI writes it on Ctrl+C too)
+    summaries = list(tmp_path.glob("scan_summary_*.csv"))
+    assert len(summaries) == 1 and "127.0.0.1" in summaries[0].read_text(encoding="utf-8-sig")
 
 
 def test_gui_second_stop_while_disconnecting_keeps_the_partial_scan(tmp_path, monkeypatch):
@@ -816,6 +819,9 @@ def test_gui_periodic_monitoring_goes_on_after_a_cycle_that_raised(tmp_path, mon
     posted = asyncio.run(run())
     shown = [item for item in posted if item[0] == "data"]
     assert len(shown) == 1 and shown[0][-1] == 2  # the second cycle; the failed one shows nothing
+    # Stopping the monitoring writes the survey summary of its last cycle
+    summaries = list(tmp_path.glob("scan_summary_*.csv"))
+    assert len(summaries) == 1
 
 
 def test_gui_single_scan_that_raised_is_still_an_error(tmp_path, monkeypatch):
