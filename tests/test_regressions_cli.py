@@ -2260,3 +2260,52 @@ def test_device_option_without_range_is_not_ignored():
     assert ranges(None) == [(DeviceType.D, 0, 10)]  # no option: the config file's ranges
     assert ranges("W", "5-9") == [(DeviceType.W, 5, 9)]
     assert ranges(None, "5-9") == [(DeviceType.D, 5, 9)]
+
+
+@pytest.mark.asyncio
+async def test_cli_discovery_with_a_protocol_filter_says_which_protocols_were_probed():
+    # With --discover-protocols slmp an Omron PLC was listed as answering
+    # "none of the supported protocols"
+    async def discover(ip_range, config, unidentified=None, **kwargs):
+        unidentified.append(PLCInfo("10.0.0.7", model="未対応・要確認", note="MACアドレスがPLCメーカーの登録"))
+        unidentified.append(PLCInfo("10.0.0.8", model="未対応・要確認", note="MACアドレスがPLCメーカーの登録"))
+        return []
+
+    # 10.0.0.8 answered the FINS broadcast: a supported protocol, filtered out
+    broadcast = PLCInfo("10.0.0.8", protocol=Protocol.FINS, port=9600)
+    exporter, display = MagicMock(), MagicMock()
+    with (
+        patch.object(plc_scanner, "discover_plcs", discover),
+        patch.object(BroadcastDiscovery, "discover_all_broadcast", AsyncMock(return_value=[broadcast])),
+    ):
+        plcs = await plc_scanner.run_discovery([], NetworkConfig(), exporter, display, protocols=[Protocol.SLMP])
+    assert plcs == []
+    written = exporter.export_discovery_results.call_args.args[0]
+    assert [p.ip_address for p in written] == ["10.0.0.7"]
+    assert "SLMP のみ" in written[0].note
+    warning = " ".join(str(call.args[0]) for call in display.print_warning.call_args_list)
+    assert "probed protocols (SLMP" in warning and "none of the supported protocols" not in warning
+
+
+def test_cli_periodic_target_whose_last_cycle_failed_keeps_its_summary_row(tmp_path, monkeypatch):
+    calls = []
+
+    async def read(self, collector, writer):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("unexpected")
+        return scan_runner.CycleResult([DataPoint("D0", 1, "0x0001", StatusCode.OK)], None, None)
+
+    monkeypatch.setattr(plc_scanner, "next_cycle_wait", lambda interval, started: 0.01)
+    outcome, _ = _run_cli_periodic(tmp_path, monkeypatch, read, 0.3)
+    assert len(calls) > 1 and outcome.data_points == []  # the last cycle failed
+    assert [p.address for p in outcome.summary_points] == ["D0"]
+
+    results = plc_scanner._RunResults()
+    results.add("127.0.0.1", False, "read failed", outcome.data_points, set(), {"requests": 3}, outcome.summary_points)
+    assert results.data_points == {} and list(results.summary_points) == ["127.0.0.1"]
+    exporter, display = MagicMock(), MagicMock()
+    exporter.export_survey_summary.return_value = ("summary.csv", "ranges.csv")
+    plc_scanner._write_survey_summary(exporter, display, results)
+    [(label, _plc, points, statistics)] = exporter.export_survey_summary.call_args.args[0]
+    assert (label, len(points), statistics) == ("127.0.0.1", 1, {"requests": 3})

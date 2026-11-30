@@ -500,7 +500,9 @@ class SimulatorApp:
                 port = int(self.rows[key].var_port.get())
             except ValueError:
                 port = kind.port
-        self.var_command.set(scanner_command(kind, self.var_host.get().strip(), port))
+        settings = self.controller.settings(key)
+        extras = settings.extras if settings is not None else self.rows[key].extras
+        self.var_command.set(scanner_command(kind, self.var_host.get().strip(), port, udp=extras.udp))
 
     def copy_command(self) -> None:
         self.root.clipboard_clear()

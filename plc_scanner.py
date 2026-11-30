@@ -176,7 +176,9 @@ async def run_discovery(
             None, config, protocols=protocols, extra_ports=extra_ports, unidentified=unidentified
         )
 
-    # Broadcast results are limited to the requested protocols too
+    # Broadcast results are limited to the requested protocols too. Their
+    # hosts answered a supported protocol all the same: not unidentified.
+    broadcast_ips = {p.ip_address for p in plcs}
     if protocols:
         plcs = [p for p in plcs if p.protocol in protocols]
 
@@ -187,16 +189,27 @@ async def run_discovery(
     plcs = merge_discovery_results(tcp_plcs, plcs)
     # A host listed through a broadcast reply is not unidentified
     # and overlapping IP ranges list a host once
-    found_ips = {p.ip_address for p in plcs}
+    found_ips = {p.ip_address for p in plcs} | broadcast_ips
     unidentified = list({u.ip_address: u for u in unidentified if u.ip_address not in found_ips}.values())
+    # With a protocol filter only those protocols were tried: such a host
+    # may well answer another supported one, and the CSV must say so
+    probed = ", ".join(sorted(p.name for p in protocols)) if protocols else ""
+    if probed:
+        for u in unidentified:
+            u.note = f"{u.note}／探索したプロトコルは {probed} のみ（ほかの対応プロトコルは未確認）"
 
     # Log and display results
     audit.log_discovery_result(len(plcs), [p.to_dict() for p in plcs])
 
     if unidentified:
         display.print_warning(
-            f"{len(unidentified)} device(s) answered none of the supported protocols "
-            "(listed in the CSV as 未対応・要確認; another DeviceGateway driver may read them): "
+            f"{len(unidentified)} device(s) answered none of the "
+            + (
+                f"probed protocols ({probed}; other supported protocols were not tried)"
+                if probed
+                else "supported protocols"
+            )
+            + " (listed in the CSV as 未対応・要確認; another DeviceGateway driver may read them): "
             + ", ".join(u.ip_address for u in unidentified)
         )
     if plcs or unidentified:
@@ -382,6 +395,10 @@ class ScanOutcome:
     # Collector statistics with the request count, response times and the
     # scan duration (scan_seconds), for the survey summary
     statistics: Dict[str, Any] = dataclasses.field(default_factory=dict)
+    # Periodic scan: the points of the last cycle that was read. The survey
+    # summary uses them when the last cycle of all failed (data_points empty),
+    # so the target keeps its row and its request statistics.
+    summary_points: List[DataPoint] = dataclasses.field(default_factory=list)
 
     def __post_init__(self):
         if self.label is None:
@@ -674,6 +691,7 @@ async def run_periodic_scan(
                         reading = key
                         points = (await runner.read(collector, writers[key])).points
                         written.add(key)
+                        outcomes[key].summary_points = points
                     except Exception as e:
                         # Never ends the monitoring (of every target): this
                         # cycle of this target is lost and it counts as down
@@ -996,6 +1014,9 @@ class _RunResults:
     # Target label -> PLC, and label -> collector statistics (survey summary)
     targets: Dict[str, PLCInfo] = dataclasses.field(default_factory=dict)
     statistics: Dict[str, Dict[str, Any]] = dataclasses.field(default_factory=dict)
+    # Label -> points the survey summary is written from: data_points, or
+    # for a periodic target whose last cycle failed, its last cycle read
+    summary_points: Dict[str, List[DataPoint]] = dataclasses.field(default_factory=dict)
 
     def add_failure(self, label: str, reason: Optional[str]) -> None:
         self.failed_targets.append(label)
@@ -1009,6 +1030,7 @@ class _RunResults:
         data_points: List[DataPoint],
         denied: Set[str],
         statistics: Optional[Dict[str, Any]] = None,
+        summary_points: Optional[List[DataPoint]] = None,
     ) -> None:
         """Record one target's scan result"""
         self.scanned += 1
@@ -1018,6 +1040,8 @@ class _RunResults:
             self.add_failure(label, error)
         if data_points:
             self.data_points[label] = data_points
+        if data_points or summary_points:
+            self.summary_points[label] = data_points or summary_points or []
         if denied:
             self.denied_addresses[label] = sorted_addresses(denied)
 
@@ -1175,6 +1199,7 @@ async def _run_scans(
                 outcome.data_points,
                 outcome.denied_addresses,
                 outcome.statistics,
+                outcome.summary_points,
             )
             results.interrupted = results.interrupted or outcome.interrupted
     elif len(plc_infos) > 1 and config.max_concurrent > 1:
@@ -1265,11 +1290,11 @@ def _write_survey_summary(exporter: CSVExporter, display: RichProgressDisplay, r
     readable on each target and how fast the PLC answered. A failure counts
     as an output error.
     """
-    if not results.data_points:
+    if not results.summary_points:
         return
     targets = [
         (label, results.targets.get(label), points, results.statistics.get(label))
-        for label, points in results.data_points.items()
+        for label, points in results.summary_points.items()
     ]
     try:
         summary_path, ranges_path = exporter.export_survey_summary(targets)

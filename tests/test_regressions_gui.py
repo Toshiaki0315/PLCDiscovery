@@ -1117,3 +1117,33 @@ def test_gui_worker_reports_result_and_exception(monkeypatch):
         assert _wait_3(lambda: len(done) == 2) and isinstance(done[1], ValueError)
     finally:
         worker.shutdown(timeout=2)
+
+
+def test_gui_monitoring_stopped_after_a_failed_cycle_still_writes_the_summary(tmp_path, monkeypatch):
+    calls = []
+
+    async def read(self, collector, writer):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("unexpected")
+        return CycleResult([DataPoint("D0", 1, "0x0001", StatusCode.OK, get_timestamp())], None, None)
+
+    monkeypatch.setattr(plc_gui, "PLCDataCollector", _FakeCollector)
+    monkeypatch.setattr(CycleRunner, "read", read)
+    monkeypatch.setattr(plc_gui, "next_cycle_wait", lambda interval, started: 0.01)
+
+    async def run():
+        coro, _ = _gui_job(tmp_path, interval=1.0)
+        job = asyncio.ensure_future(coro)
+        for _ in range(500):
+            if len(calls) >= 2 or job.done():
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)
+        assert not job.done()
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+
+    asyncio.run(run())
+    assert len(list(tmp_path.glob("scan_summary_*.csv"))) == 1  # none was written: the last cycle had no points

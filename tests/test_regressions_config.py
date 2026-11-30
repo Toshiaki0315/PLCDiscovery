@@ -523,3 +523,31 @@ def test_settings_file_name_must_be_readable_by_the_cli(tmp_path):
     path = tmp_path / "plc.conf"
     _, errors = settings_file.save(str(path), {"network": {"packet_interval_ms": 100}})
     assert errors and not path.exists()
+
+
+def test_failed_save_of_a_read_only_settings_file_removes_the_temporary_file(tmp_path, monkeypatch):
+    # Windows: the temporary file takes over the read-only flag and cannot
+    # be removed while it has it - every failed save left one more behind
+    path = tmp_path / "plc_config.yaml"
+    settings_file.save(str(path), {"network": {"packet_interval_ms": 80}})
+    path.chmod(0o400)
+    real_unlink, real_replace = os.unlink, os.replace
+
+    def unlink(target, *args, **kwargs):
+        # Only the save's own temporary file (validate() uses others)
+        if Path(str(target)).parent == tmp_path and not os.stat(target).st_mode & 0o200:
+            raise PermissionError(13, "read-only file", str(target))
+        real_unlink(target, *args, **kwargs)
+
+    def replace(source, target, *args, **kwargs):
+        if Path(str(target)) == path:
+            raise PermissionError(13, "read-only destination", str(target))
+        real_replace(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(PermissionError):
+        settings_file.save(str(path), {"network": {"packet_interval_ms": 90}})
+    monkeypatch.undo()
+    path.chmod(0o600)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["plc_config.yaml"]

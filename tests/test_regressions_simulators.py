@@ -492,3 +492,23 @@ def test_simulator_reports_a_port_it_cannot_use(caplog):
     with caplog.at_level(logging.ERROR), pytest.raises(SystemExit) as exit_info:
         run_simulator(server(), logging.getLogger("simulator-test"))
     assert exit_info.value.code == 1 and "--port" in caplog.text
+
+
+def test_modbus_rtu_simulator_answers_every_address():
+    # The frame was taken to end at the first length whose CRC matched:
+    # about 1 request in 256 (address 33, 34, 480 ...) lost its last byte
+    # and was answered with exception 03
+    from simulators.modbus_simulator import ModbusDevice, ModbusRTUProtocol, crc16_modbus
+
+    device = ModbusDevice([])
+    wrong = []
+    for address in range(2000):
+        protocol = ModbusRTUProtocol(device)
+        protocol.transport = MagicMock()
+        protocol.peer = "test"
+        request = bytes([1, 3]) + struct.pack(">HH", address, 1)
+        protocol.data_received(request + struct.pack("<H", crc16_modbus(request)))
+        reply = protocol.transport.write.call_args.args[0] if protocol.transport.write.called else b""
+        if reply[1:3] != b"\x03\x02" or protocol.buffer:
+            wrong.append(address)
+    assert wrong == []

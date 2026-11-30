@@ -44,18 +44,35 @@ SLMP_BIT_DEVICES = frozenset({DeviceType.M, DeviceType.X, DeviceType.Y, DeviceTy
 # number after the device name in base 16 for these)
 SLMP_HEX_DEVICES = (DeviceType.X, DeviceType.Y, DeviceType.B, DeviceType.W)
 SLMP_HEX_NAMES = frozenset(d.value for d in SLMP_HEX_DEVICES)
+# ZR numbers are decimal on MELSEC (GX Works, and in this tool's output),
+# but SLMP in ASCII code writes them in hexadecimal and pymcprotocol parses
+# the number after "ZR" in base 16 in binary code as well
+SLMP_HEX_REQUEST_DEVICES = (*SLMP_HEX_DEVICES, DeviceType.ZR)
+
+
+# Words per batch read in ASCII code (see SLMPHandler.max_read_size)
+SLMP_ASCII_READ_WORDS = 480
+
+
+class SLMPFramingError(ConnectionError):
+    """
+    The peer answered, but not with the SLMP frame expected (another frame
+    or code setting, or another service). A ConnectionError, so the
+    connection is re-established like after any transport failure.
+    """
 
 
 def slmp_head_device(device_type: DeviceType, address: int) -> str:
     """
     pymcprotocol head device string for an address.
 
-    Addresses are integers throughout the tool. X/Y/B/W numbers are parsed
-    as hexadecimal by pymcprotocol, so "W100" would read W256; format them in
-    hex with a leading 0 (pymcprotocol reads "WA0" as device "WA").
+    Addresses are integers throughout the tool. X/Y/B/W and ZR numbers are
+    parsed as hexadecimal by pymcprotocol, so "W100" would read W256 and
+    "ZR100" ZR256; format them in hex with a leading 0 (pymcprotocol reads
+    "WA0" as device "WA").
     """
     name = SLMP_DEVICE_MAP[device_type]
-    if device_type in SLMP_HEX_DEVICES:
+    if device_type in SLMP_HEX_REQUEST_DEVICES:
         return f"{name}0{address:X}"
     return f"{name}{address}"
 
@@ -147,13 +164,13 @@ def _framed_client_class(frame: str, ascii_code: bool = False, udp: bool = False
                 return self._recv_datagram()
             header = self._recv_exact(header_size)
             if header[: len(subheader)].upper() != subheader:
-                raise ConnectionError(f"unexpected SLMP response header: {header[: len(subheader)].hex()}")
+                raise SLMPFramingError(f"unexpected SLMP response header: {header[: len(subheader)].hex()}")
             field = header[length_offset : length_offset + length_size]
             if ascii_code:
                 try:
                     length = int(field.decode("ascii"), 16)
                 except ValueError:
-                    raise ConnectionError(f"unexpected SLMP response length: {field!r}") from None
+                    raise SLMPFramingError(f"unexpected SLMP response length: {field!r}") from None
             else:
                 length = int.from_bytes(field, "little")
             return header + self._recv_exact(length)
@@ -161,26 +178,30 @@ def _framed_client_class(frame: str, ascii_code: bool = False, udp: bool = False
         def _recv_datagram(self) -> bytes:
             datagram = self._sock.recv(SLMP_UDP_MAX_DATAGRAM)
             if datagram[: len(subheader)].upper() != subheader or len(datagram) < header_size:
-                raise ConnectionError(f"unexpected SLMP response: {datagram[: len(subheader)].hex()}")
+                raise SLMPFramingError(f"unexpected SLMP response: {datagram[: len(subheader)].hex()}")
             field = datagram[length_offset : length_offset + length_size]
             try:
                 length = int(field.decode("ascii"), 16) if ascii_code else int.from_bytes(field, "little")
             except ValueError:
-                raise ConnectionError(f"unexpected SLMP response length: {field!r}") from None
+                raise SLMPFramingError(f"unexpected SLMP response length: {field!r}") from None
             if len(datagram) != header_size + length:
-                raise ConnectionError(f"SLMP datagram of {len(datagram)} bytes, {header_size + length} expected")
+                raise SLMPFramingError(f"SLMP datagram of {len(datagram)} bytes, {header_size + length} expected")
             return bytes(datagram)
 
         def _make_devicedata(self, device: str) -> bytes:
             # slmp_head_device() names X/Y/B/W with one letter ("B" is
             # also a hex digit, so the name cannot be split off the number)
-            name = device[:1].upper()
-            if not ascii_code or name not in SLMP_HEX_NAMES:
+            # ZR is the one two-letter name with a hexadecimal number.
+            # pymcprotocol writes the number of such a device in decimal
+            # digits in ASCII code, which the PLC reads as hexadecimal.
+            upper = device.upper()
+            name = "ZR" if upper.startswith("ZR") else upper[:1]
+            if not ascii_code or (name != "ZR" and name not in SLMP_HEX_NAMES):
                 data: bytes = super()._make_devicedata(device)
                 return data
-            # Device code (2 characters, "X*") and the number in hexadecimal
-            number = device[1:].upper().lstrip("0") or "0"
-            return (name + "*").encode() + number.rjust(6, "0").encode()
+            # Device code (2 characters, "X*" / "ZR") and the number in hexadecimal
+            number = upper[len(name) :].lstrip("0") or "0"
+            return name.ljust(2, "*").encode() + number.rjust(6, "0").encode()
 
     FramedClient.__name__ = f"Framed{Base.__name__}"
     return FramedClient
@@ -246,6 +267,18 @@ class SLMPHandler(BaseProtocolHandler):
         self._udp = bool(udp)
         if self._udp:
             self.protocol = Protocol.SLMP_UDP
+
+    @property
+    def max_read_size(self) -> int:
+        """
+        Words per request. In ASCII code at most SLMP_ASCII_READ_WORDS: the
+        manuals give 480 points for a batch read in ASCII code where they
+        tell the codes apart (960 in binary). A larger request would be
+        refused (C051) and read again in halves - correct, but several
+        requests and an error answer per chunk.
+        """
+        size = super().max_read_size
+        return min(size, SLMP_ASCII_READ_WORDS) if self._ascii else size
 
     @property
     def settings_text(self) -> str:
@@ -343,9 +376,9 @@ class SLMPHandler(BaseProtocolHandler):
             Tuple of (data list or None, status code)
         """
         if not await self._ensure_fresh_connection():
-            return None, StatusCode.NG_COMM_ERROR
+            return self._not_sent(StatusCode.NG_COMM_ERROR)
         if not self._connected or not self._client:
-            return None, StatusCode.NG_COMM_ERROR
+            return self._not_sent(StatusCode.NG_COMM_ERROR)
 
         # Get SLMP device name
         slmp_device = SLMP_DEVICE_MAP.get(device_type)
@@ -390,8 +423,11 @@ class SLMPHandler(BaseProtocolHandler):
                 self._needs_reconnect = True
                 # TCP only: over UDP "refused" means nothing listens on the port
                 # (ICMP port unreachable), there are no connections to be in use
+                # Not an answer that is no SLMP frame (wrong frame / code
+                # setting, another service): that is not a busy PLC
                 if (
                     isinstance(e, ConnectionError)
+                    and not isinstance(e, SLMPFramingError)
                     and not self._udp
                     and not self._answered
                     and not self.closed_before_answer

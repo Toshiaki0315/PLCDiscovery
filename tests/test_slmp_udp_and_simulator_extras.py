@@ -333,3 +333,144 @@ def test_gui_dialog_fields_become_extras(monkeypatch):
     for delay, limit, udp in (("x", "0", False), ("-1", "0", False), ("0", "1", True), ("99999999", "0", False)):
         with pytest.raises(ValueError):
             extras_from_fields(slmp, delay, False, limit, False, udp)
+
+
+# ------------------------------------------------- ZR, ASCII read size, framing
+
+
+@pytest.mark.parametrize("ascii_code", [False, True])
+def test_zr_numbers_from_10_up_read_the_register_asked_for(ascii_code):
+    # pymcprotocol parses the number after "ZR" in base 16: "ZR100" read
+    # ZR256 and its value was recorded as ZR100 with status OK
+    device = SLMPDevice()
+    device.write_words("ZR", 100, [0x0064])
+    device.write_words("ZR", 256, [0x0100])
+    device.write_words("ZR", 0x1A, [0x001A])
+    with udp_serve(lambda: SLMPUDPProtocol(device, ascii_code)) as port:
+        results = _read(
+            port,
+            (DeviceType.ZR, 100, 1),
+            (DeviceType.ZR, 256, 1),
+            (DeviceType.ZR, 26, 1),
+            (DeviceType.ZR, 5, 1),
+            ascii=int(ascii_code),
+        )
+    assert results == [
+        ([0x0064], StatusCode.OK),
+        ([0x0100], StatusCode.OK),
+        ([0x001A], StatusCode.OK),
+        ([0], StatusCode.OK),
+    ]
+
+
+def test_slmp_reads_at_most_480_words_per_request_in_ascii_code():
+    assert SLMPHandler("10.0.0.1", 5001).max_read_size == 900
+    assert SLMPHandler("10.0.0.1", 5001, ascii=1).max_read_size == 480
+    assert SLMPHandler("10.0.0.1", 5001, ascii=1, udp=1).max_read_size == 480
+
+
+@contextlib.contextmanager
+def tcp_answer(answer):
+    """A TCP server on a free loopback port answering every request with ``answer`` (None: closes at once)"""
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(5)
+    server.settimeout(0.2)
+    stop = threading.Event()
+
+    def serve():
+        while not stop.is_set():
+            try:
+                connection, _ = server.accept()
+            except OSError:
+                continue
+            with connection:
+                if answer is not None:
+                    connection.settimeout(1)
+                    try:
+                        connection.recv(4096)
+                        connection.sendall(answer)
+                        connection.recv(4096)  # until the client closes
+                    except OSError:
+                        pass
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        yield server.getsockname()[1]
+    finally:
+        stop.set()
+        thread.join(5)
+        server.close()
+
+
+@pytest.mark.parametrize("answer, busy", [(b"HTTP/1.1 400 Bad Request\r\n\r\n", False), (None, True)])
+def test_only_a_connection_closed_unanswered_is_reported_as_connections_in_use(answer, busy):
+    # An answer that is no SLMP frame (another service, the other data code)
+    # was reported like a PLC whose connections are all in use
+    async def run(port):
+        handler = SLMPHandler("127.0.0.1", port, frame=3, config=FAST)
+        assert await handler.connect()
+        try:
+            result = await handler.read_device_raw(DeviceType.D, 0, 1)
+            return result, handler.closed_before_answer
+        finally:
+            await handler.disconnect()
+
+    with tcp_answer(answer) as port:
+        (data, status), closed = asyncio.run(run(port))
+    assert data is None and status is not StatusCode.OK
+    assert closed is busy
+
+
+def test_a_read_that_sent_nothing_is_not_counted_as_a_request():
+    async def run():
+        handler = SLMPHandler("127.0.0.1", free_udp_port(), udp=1, config=FAST)  # never connected
+        result = await handler._tracked_read(DeviceType.D, 0, 1)
+        return result, handler.request_count, handler.answered_count
+
+    assert asyncio.run(run()) == ((None, StatusCode.NG_COMM_ERROR), 0, 0)
+
+
+def test_fins_timer_range_decided_locally_is_not_counted_as_an_answer():
+    from plc_discovery.protocols.fins import FINSHandler
+
+    async def run():
+        handler = FINSHandler("127.0.0.1", 9600, config=FAST)
+        handler._connected = True
+        result = await handler._tracked_read(DeviceType.TN, 0x7FFF, 2)
+        return result, handler.request_count, handler.answered_count
+
+    assert asyncio.run(run()) == ((None, StatusCode.NG_ILLEGAL_ADDR), 0, 0)
+
+
+# ------------------------------------------------------------ the simulators
+
+
+def test_slmp_ascii_simulator_drops_a_request_with_a_signed_length():
+    from simulators.slmp_simulator import SLMPASCIIProtocol
+
+    class Transport:
+        written = b""
+
+        def write(self, data):
+            self.written += data
+
+        def get_extra_info(self, *args, **kwargs):
+            return ("127.0.0.1", 1)
+
+    protocol = SLMPASCIIProtocol(SLMPDevice())
+    protocol.connection_made(Transport())
+    protocol.data_received(b"500000FF03FF00-FFF")  # looped for good on the empty frame
+    assert protocol.buffer == b""
+    protocol.data_received(b"500000FF03FF000018000004010000D*0000100001")  # D10, 1 point
+    assert protocol.transport.written.startswith(b"D000") and protocol.transport.written.endswith(b"0064")
+
+
+def test_scanner_command_of_slmp_over_udp_asks_for_slmp_udp():
+    from simulators.control import KINDS_BY_KEY, scanner_command
+
+    slmp = KINDS_BY_KEY["slmp"]
+    assert "--protocol slmp " in scanner_command(slmp, "127.0.0.1", 5001)
+    assert "--protocol slmp-udp " in scanner_command(slmp, "127.0.0.1", 5001, udp=True)
+    assert "slmp-udp" not in scanner_command(KINDS_BY_KEY["modbus"], "127.0.0.1", 1502, udp=True)
