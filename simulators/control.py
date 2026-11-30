@@ -257,10 +257,16 @@ EXTRA_FIELDS = ("delay_ms", "drop_denied", "max_connections", "ascii", "udp")
 MAX_DELAY_MS = 60000
 
 
-def scanner_command(kind: SimulatorKind, host: str, port: int) -> str:
-    """The plc_scanner.py command line reading this simulator"""
+def scanner_command(kind: SimulatorKind, host: str, port: int, udp: bool = False) -> str:
+    """
+    The plc_scanner.py command line reading this simulator. ``udp``: SLMP
+    started over UDP listens on no TCP port, the scanner needs slmp-udp.
+    """
     target = "127.0.0.1" if host in ("0.0.0.0", "") else host
-    return "python plc_scanner.py " + kind.scanner_args.format(host=target, port=port)
+    args = kind.scanner_args.format(host=target, port=port)
+    if udp and kind.key == "slmp":
+        args = args.replace("--protocol slmp ", "--protocol slmp-udp ")
+    return "python plc_scanner.py " + args
 
 
 # --- Memory access per simulator kind ------------------------------------

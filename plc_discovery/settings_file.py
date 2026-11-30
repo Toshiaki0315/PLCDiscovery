@@ -133,6 +133,13 @@ def save(path: str, updates: Dict[str, Any]) -> Tuple[Dict[str, Any], List[str]]
         os.replace(tmp, file)
     except BaseException:
         try:
+            # Windows: the temporary file took over the read-only flag of a
+            # read-only settings file and could not be removed - one more
+            # ".<name>.XXXXXXXX.tmp" was left behind by every failed save
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        try:
             os.unlink(tmp)
         except OSError:
             pass

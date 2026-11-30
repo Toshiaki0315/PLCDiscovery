@@ -281,9 +281,9 @@ class EtherNetIPHandler(BaseProtocolHandler):
         For generic CIP, uses object-based reading.
         """
         if not await self._ensure_fresh_connection():
-            return None, StatusCode.NG_COMM_ERROR
+            return self._not_sent(StatusCode.NG_COMM_ERROR)
         if not self._connected or not self._client:
-            return None, StatusCode.NG_COMM_ERROR
+            return self._not_sent(StatusCode.NG_COMM_ERROR)
 
         try:
             if self._plc_type == "slc":

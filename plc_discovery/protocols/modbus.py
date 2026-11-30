@@ -217,9 +217,9 @@ class ModbusHandler(BaseProtocolHandler):
             Tuple of (data list or None, status code)
         """
         if not await self._ensure_fresh_connection():
-            return None, StatusCode.NG_COMM_ERROR
+            return self._not_sent(StatusCode.NG_COMM_ERROR)
         if not self._connected or not self._client:
-            return None, StatusCode.NG_COMM_ERROR
+            return self._not_sent(StatusCode.NG_COMM_ERROR)
 
         # Get Modbus device type
         modbus_type = MODBUS_DEVICE_MAP.get(device_type)

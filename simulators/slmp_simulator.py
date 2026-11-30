@@ -21,6 +21,7 @@ Usage:
 
 import asyncio
 import logging
+import string
 import struct
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
@@ -623,8 +624,9 @@ class SLMPProtocol(asyncio.Protocol):
         return b""
 
 
-# Device numbers written in hexadecimal (in ASCII code as on GX Works)
-HEX_NUMBERED = {"X", "Y", "B", "W", "SB", "SW", "DX", "DY"}
+# Device numbers written in hexadecimal in ASCII code (as on GX Works, except
+# ZR: decimal there, hexadecimal in the protocol)
+HEX_NUMBERED = {"X", "Y", "B", "W", "SB", "SW", "DX", "DY", "ZR"}
 
 
 class SLMPASCIIProtocol(SLMPProtocol):
@@ -665,7 +667,12 @@ class SLMPASCIIProtocol(SLMPProtocol):
         if len(self.buffer) < header:
             return None
         try:
-            length = int(self.buffer[header - 4 : header].decode("ascii"), 16)
+            field = self.buffer[header - 4 : header].decode("ascii")
+            # Four hexadecimal digits: int() alone also takes a sign ("-FFF"
+            # gave an empty frame that left the buffer as it was - an endless loop)
+            if not all(c in string.hexdigits for c in field):
+                raise ValueError(field)
+            length = int(field, 16)
         except ValueError:
             logger.warning("Invalid ASCII request length; dropping the received data")
             self.buffer = b""

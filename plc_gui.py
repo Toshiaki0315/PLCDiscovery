@@ -1178,6 +1178,9 @@ class PLCScannerApp(SettingsTabsMixin):
         cycles_written = 0
         # A read is under way (not waiting for the next cycle)
         reading = False
+        # Points of the last cycle that was read (survey summary of a
+        # monitoring stopped after a cycle that failed)
+        last_read: List[DataPoint] = []
 
         def write_summary(points: List[DataPoint]) -> None:
             # 調査用のまとめ（読めた範囲・応答時間）: scan_summary / readable_ranges.
@@ -1214,6 +1217,7 @@ class PLCScannerApp(SettingsTabsMixin):
                     logging.getLogger(__name__).debug("read failed", exc_info=True)
                     points, read_failed = [], True
                 if not read_failed:
+                    last_read = points
                     self._post("data", points, collector.get_statistics(), path, denied_path, iteration)
 
                 if not interval:
@@ -1249,10 +1253,11 @@ class PLCScannerApp(SettingsTabsMixin):
                 points, path, denied_path = runner.save_partial(collector, writer)
                 if points:
                     self._post("data", points, collector.get_statistics(), path, denied_path, iteration)
-            if points:
+            if points or last_read:
                 # What was read before the stop (a periodic run: its last
-                # cycle) - a stopped full scan or monitoring is still surveyed
-                write_summary(points)
+                # cycle that was read) - a stopped full scan or monitoring
+                # is still surveyed
+                write_summary(points or last_read)
             await collector.disconnect()
             await runner.drain()  # notifications a slow webhook is still receiving
             await PLCScannerApp._notify_collect_done(

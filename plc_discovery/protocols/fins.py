@@ -322,9 +322,9 @@ class FINSHandler(BaseProtocolHandler):
             Tuple of (data list or None, status code)
         """
         if not await self._ensure_fresh_connection():
-            return None, StatusCode.NG_COMM_ERROR
+            return self._not_sent(StatusCode.NG_COMM_ERROR)
         if not self._connected:
-            return None, StatusCode.NG_COMM_ERROR
+            return self._not_sent(StatusCode.NG_COMM_ERROR)
 
         if device_type not in FINS_AREA_CODES:
             # Never fall back to another area: the DM values would be
@@ -333,7 +333,7 @@ class FINSHandler(BaseProtocolHandler):
             return None, StatusCode.NG_UNSUPPORTED
         if device_type in (DeviceType.TN, DeviceType.CN) and start_address + count > 0x8000:
             # Timers and counters share one area: TIM8000 would read CNT0000
-            return None, StatusCode.NG_ILLEGAL_ADDR
+            return self._not_sent(StatusCode.NG_ILLEGAL_ADDR)
 
         try:
             # Build FINS command

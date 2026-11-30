@@ -45,7 +45,7 @@ The system is designed around three main functional areas:
 ### Automatic Packet Splitting
 
 Each protocol has maximum communication limits that are automatically handled:
-- SLMP (3E Frame): 960 words max, 900 words recommended
+- SLMP (3E Frame): 960 words max, 900 words recommended (480 per request in ASCII code)
 - S7: 111 words per request (222 bytes: one request on the smallest PDU, 240 bytes)
 - Modbus/TCP (FC03/04): 125 words max, 100 words recommended
 - EtherNet/IP (CIP): 252 words max, 200 words recommended

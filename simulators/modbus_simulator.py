@@ -435,6 +435,16 @@ class ModbusProtocol(asyncio.Protocol):
         return response
 
 
+# RTU request lengths by function code: unit, function, data, CRC (2)
+RTU_REQUEST_SIZES = {
+    FC_READ_COILS: 8,
+    FC_READ_DISCRETE_INPUTS: 8,
+    FC_READ_HOLDING_REGISTERS: 8,
+    FC_READ_INPUT_REGISTERS: 8,
+    FC_READ_DEVICE_ID: 7,  # MEI type, read device ID code, object ID
+}
+
+
 class ModbusRTUProtocol(ModbusProtocol):
     """
     Modbus RTU over TCP: each frame is unit, PDU and CRC16 (low byte
@@ -478,6 +488,15 @@ class ModbusRTUProtocol(ModbusProtocol):
     def _frame_size(self, start: int) -> Optional[int]:
         """Length of the first complete frame from ``start`` in the buffer, None if there is none yet"""
         data = self.buffer[start:]
+        # A request this simulator answers has a fixed length. Taking the
+        # first length whose CRC matches cut about 1 request in 256 one byte
+        # short: the CRC of its first 5 bytes can end in the 6th byte.
+        known = RTU_REQUEST_SIZES.get(data[1]) if len(data) >= 2 else None
+        if known is not None:
+            if len(data) < known:
+                return None
+            crc_ok = struct.unpack("<H", data[known - 2 : known])[0] == crc16_modbus(data[: known - 2])
+            return known if crc_ok else None
         for size in range(4, min(len(data), RTU_MAX_FRAME) + 1):
             if struct.unpack("<H", data[size - 2 : size])[0] == crc16_modbus(data[: size - 2]):
                 return size

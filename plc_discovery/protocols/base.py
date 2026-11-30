@@ -125,6 +125,8 @@ class BaseProtocolHandler(ABC):
         self.response_ms_total = 0.0
         self.response_ms_max = 0.0
         self._reconnect_seconds = 0.0
+        # Set by read_device_raw() when it returned without sending anything
+        self._request_not_sent = False
 
         # Set when a blocking request timed out while its worker thread may
         # still be using the client; the connection is re-established before
@@ -442,6 +444,7 @@ class BaseProtocolHandler(ABC):
         # (_ensure_fresh_connection: TCP connect, SLMP settings detection) is
         # not the PLC's response time and is left out of it
         self._reconnect_seconds = 0.0
+        self._request_not_sent = False
         try:
             data, status = await self.read_device_raw(device_type, start_address, count)
         except Exception as e:
@@ -452,8 +455,10 @@ class BaseProtocolHandler(ABC):
         plc_answered = status not in self._TRANSIENT_FAILURES
         # NG_UNSUPPORTED is mostly decided by the handler without a request
         # (a device type the protocol does not have): not counted, so the
-        # PLC's response times are not lowered by answers it never gave
-        if status != StatusCode.NG_UNSUPPORTED:
+        # PLC's response times are not lowered by answers it never gave.
+        # Neither is a read the handler gave up before sending (no
+        # connection after a failed reconnect, a range decided locally).
+        if status != StatusCode.NG_UNSUPPORTED and not self._request_not_sent:
             self._count_request(plc_answered, time.monotonic() - started - self._reconnect_seconds)
 
         if status == StatusCode.OK:
@@ -476,6 +481,11 @@ class BaseProtocolHandler(ABC):
             self._comm_failure_streak += 1
 
         return data, status
+
+    def _not_sent(self, status: StatusCode) -> Tuple[None, StatusCode]:
+        """Result of a read_device_raw() that sent no request: not counted as one"""
+        self._request_not_sent = True
+        return None, status
 
     def _count_request(self, answered: bool, elapsed_seconds: float) -> None:
         """Count one request sent to the PLC and, when it answered, its response time"""
