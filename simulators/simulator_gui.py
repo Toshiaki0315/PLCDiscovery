@@ -401,6 +401,8 @@ class SimulatorApp:
         buttons.grid(row=6, column=0, columnspan=3, sticky=tk.E, pady=(10, 0))
         ttk.Button(buttons, text="OK", command=ok).pack(side=tk.RIGHT, padx=2)
         ttk.Button(buttons, text="キャンセル", command=dialog.destroy).pack(side=tk.RIGHT, padx=2)
+        # X11: a grab on a window that is not shown yet fails (TclError)
+        dialog.wait_visibility()
         dialog.grab_set()
 
     def toggle(self, key: str) -> None:

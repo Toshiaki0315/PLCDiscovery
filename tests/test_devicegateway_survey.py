@@ -1199,3 +1199,116 @@ def test_reconnect_time_is_not_counted_as_response_time():
     handler = asyncio.run(run())
     assert handler.answered_count == 1
     assert handler.response_ms_max < 100  # was ~300: the reconnect was taken for the PLC's answer
+
+
+# ---------------------------------------------- findings of the eleventh review
+
+
+def test_slmp_settings_are_not_detected_again_in_the_reconnect_of_a_read(monkeypatch):
+    # Every unanswered request reconnects; the detection (up to four probes
+    # with their own timeouts and connections) was added to each of them
+    from plc_discovery import probes
+
+    identify = MagicMock(return_value=None)
+    monkeypatch.setattr(probes, "identify_slmp", identify)
+    config = NetworkConfig(packet_interval_ms=0, retry_interval_ms=0, request_timeout_ms=200, discovery_timeout_ms=100)
+    with serve(SilentProtocol) as port:  # accepts the connection, never answers
+
+        async def run():
+            handler = SLMPHandler("127.0.0.1", port, config=config)
+            assert await handler.connect()
+            first = identify.call_count
+            try:
+                results = [await handler.read_device_raw(DeviceType.D, 0, 1) for _ in range(3)]
+                in_reads = identify.call_count
+                await handler.disconnect()
+                assert await handler.connect()  # a new scan or cycle detects again
+                return first, results, in_reads, identify.call_count
+            finally:
+                await handler.disconnect()
+
+        first, results, in_reads, after_connect = asyncio.run(run())
+    assert first == 1
+    assert all(status is StatusCode.NG_TIMEOUT for _, status in results)
+    assert in_reads == 1  # was 3: once more for each reconnect
+    assert after_connect == 2
+
+
+def test_periodic_target_with_invalid_options_keeps_its_csv_and_summary_points(tmp_path):
+    plc = PLCInfo("127.0.0.1", protocol=Protocol.SLMP, port=5001, options={"no_such_option": 1})
+
+    async def run():
+        return await plc_scanner.run_periodic_scan(
+            [plc], FAST, CSVExporter(str(tmp_path)), MagicMock(), [DeviceRange(DeviceType.D, 0, 2)], interval=60
+        )
+
+    (outcome,) = asyncio.run(run())
+    assert not outcome.success and "invalid options" in outcome.error
+    assert [(p.address, p.status) for p in outcome.data_points] == [
+        (f"D{i}", StatusCode.NG_COMM_ERROR) for i in range(3)
+    ]
+    [data_file] = tmp_path.glob("plc_data_*.csv")  # there was none: the target was only in the failure list
+    assert len(list(csv.DictReader(open(data_file, encoding="utf-8")))) == 3
+
+
+@pytest.mark.parametrize(
+    "body, end_code",
+    [
+        ("001004010000D*00001A0001", "C055"),  # letters in the number of a decimal device
+        ("0010040100GGD*0000100001", "C061"),  # subcommand is not hexadecimal
+        ("001004010000D*000010001", "C061"),  # one character short
+    ],
+)
+def test_slmp_ascii_simulator_answers_a_malformed_request_with_an_end_code(body, end_code):
+    class Transport:
+        written = b""
+
+        def write(self, data):
+            self.written += data
+
+        def get_extra_info(self, *args, **kwargs):
+            return ("127.0.0.1", 1)
+
+    protocol = SLMPASCIIProtocol(SLMPDevice([]))
+    protocol.connection_made(Transport())
+    protocol.data_received(f"500000FF03FF00{len(body):04X}{body}".encode())
+    answer = protocol.transport.written.decode()
+    assert answer.startswith("D000") and answer[18:22] == end_code  # was no answer at all
+
+
+def test_a_late_answer_still_goes_out_before_the_close_that_follows_it():
+    from simulators.common import _FaultyTransport
+
+    events = []
+
+    class Transport:
+        closing = False
+
+        def write(self, data):
+            events.append(("write", data))
+
+        def close(self):
+            self.closing = True
+            events.append(("close",))
+
+        def is_closing(self):
+            return self.closing
+
+    async def run():
+        faulty = _FaultyTransport(Transport(), Faults(delay_ms=50), None)
+        faulty.write(b"error notification")
+        faulty.close()  # e.g. FINS/TCP: notify the error, then close
+        assert events == []
+        await asyncio.sleep(0.2)
+        direct = _FaultyTransport(Transport(), Faults(delay_ms=50), None)
+        direct.close()  # nothing waiting: closed at once
+        return events
+
+    assert asyncio.run(run()) == [("write", b"error notification"), ("close",), ("close",)]
+
+
+def test_the_extras_dialog_waits_until_it_is_shown_before_the_grab():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parent.parent / "simulators" / "simulator_gui.py").read_text(encoding="utf-8")
+    assert 0 < source.index("dialog.wait_visibility()") < source.index("dialog.grab_set()")

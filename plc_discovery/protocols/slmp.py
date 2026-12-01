@@ -253,6 +253,10 @@ class SLMPHandler(BaseProtocolHandler):
         super().__init__(ip_address, port or PROTOCOL_PORTS[Protocol.SLMP], **kwargs)
         self._client: Any = None
         self._detect = frame is None and ascii is None
+        # The last detection got no answer / connect() is the reconnect of
+        # a read (after a request that was not answered), see connect()
+        self._detect_failed = False
+        self._reconnect_in_read = False
         self.detected_options: Dict[str, int] = {}
         # Answer to Read CPU Model Name when the settings were detected
         self.identity: Optional[Dict[str, Any]] = None
@@ -300,6 +304,7 @@ class SLMPHandler(BaseProtocolHandler):
         )
         if not identity:
             logger.debug(f"SLMP settings of {self.ip_address}:{self.port} not detected; trying 3E binary")
+            self._detect_failed = True
             return
         self.identity = identity
         self.FRAME, self._ascii = identity["frame"], bool(identity["ascii"])
@@ -315,7 +320,13 @@ class SLMPHandler(BaseProtocolHandler):
 
     async def connect(self) -> bool:
         """Establish SLMP connection"""
-        if self._detect:
+        # Not in the reconnect of a read once a detection got no answer:
+        # every unanswered request reconnects, and the detection (up to four
+        # probes, each with its own timeout and connection) would be added
+        # to each of them - an unanswered request must cost one timeout.
+        # The connection of the next scan or cycle, and the recovery of a
+        # lost link, detect again: a PLC that comes up later is still found.
+        if self._detect and not (self._reconnect_in_read and self._detect_failed):
             await self._detect_settings()
         try:
             client_class = _framed_client_class(self.FRAME, self._ascii, self._udp)
@@ -375,7 +386,12 @@ class SLMPHandler(BaseProtocolHandler):
         Returns:
             Tuple of (data list or None, status code)
         """
-        if not await self._ensure_fresh_connection():
+        self._reconnect_in_read = True
+        try:
+            fresh = await self._ensure_fresh_connection()
+        finally:
+            self._reconnect_in_read = False
+        if not fresh:
             return self._not_sent(StatusCode.NG_COMM_ERROR)
         if not self._connected or not self._client:
             return self._not_sent(StatusCode.NG_COMM_ERROR)

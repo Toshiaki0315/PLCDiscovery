@@ -691,15 +691,25 @@ class SLMPASCIIProtocol(SLMPProtocol):
         prefix_text = ("D400" + text[4:8] + "0000") if four_e else "D000"
         route_text = text[12:22] if four_e else text[4:14]
         body = text[26:] if four_e else text[18:]
-        command, subcommand = int(body[4:8], 16), int(body[8:12], 16)
         error_info = route_text + body[4:12]
+        command = subcommand = 0
         try:
+            # A field that is not a number (a short request, a device number
+            # with letters for a decimal device) is answered with an end
+            # code, as the binary server does - not left without an answer
+            try:
+                command, subcommand = int(body[4:8], 16), int(body[8:12], 16)
+            except ValueError:
+                raise SLMPError(ERR_REQUEST_LENGTH, "command is not hexadecimal") from None
             if command == 0x0401 and subcommand in (0x0000, 0x0001):
                 name = body[12:14].rstrip("*")
-                number = int(body[14:20], 16 if name in HEX_NUMBERED else 10)
-                points = int(body[20:24], 16)
                 if name not in DEVICE_CODES or len(body) != 24:
                     raise SLMPError(ERR_REQUEST_LENGTH if len(body) != 24 else ERR_ILLEGAL_DEVICE)
+                try:
+                    number = int(body[14:20], 16 if name in HEX_NUMBERED else 10)
+                    points = int(body[20:24], 16)
+                except ValueError:
+                    raise SLMPError(ERR_ILLEGAL_DEVICE, f"device number or points: {body[14:24]!r}") from None
                 data = self._handle(
                     command,
                     subcommand,

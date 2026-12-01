@@ -643,7 +643,13 @@ async def run_periodic_scan(
                 reached.add(key)
             elif getattr(collector, "connect_error", None):
                 # Invalid options (set before any connection attempt):
-                # retrying cannot help
+                # retrying cannot help. Its addresses are still written as
+                # NG_COMM_ERROR, as a single scan does: the target keeps its
+                # data CSV and its row in the scan summary.
+                outcomes[key].data_points = unreached_points(plc_info.protocol, list(device_ranges))
+                filepath = writers[key].export_points(outcomes[key].data_points)
+                if filepath:
+                    display.print_info(f"{key}: unreachable addresses saved to: {filepath}")
                 continue
             else:
                 # PLC off or unreachable now: keep it in the cycle. Every cycle

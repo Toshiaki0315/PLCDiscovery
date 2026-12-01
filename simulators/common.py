@@ -142,21 +142,32 @@ def log_faults(faults: Optional[Faults], logger: logging.Logger) -> None:
         logger.info("Faults: " + "; ".join(parts))
 
 
-def _send_with_faults(transport: Any, faults: Faults, device: Any, send: Callable[[], None]) -> None:
-    """Send an answer now, later (delay_ms), or not at all (a denied address was touched)"""
+def _send_with_faults(
+    transport: Any, faults: Faults, device: Any, send: Callable[[], None], done: Optional[Callable[[], None]] = None
+) -> bool:
+    """
+    Send an answer now, later (delay_ms), or not at all (a denied address
+    was touched). True when it is sent later; ``done`` is then called once
+    that has happened.
+    """
     if device is not None and getattr(device, "_fault_denied_seen", False):
         # The request touched a denied address: no answer at all
         device._fault_denied_seen = False
-        return
+        return False
     if not faults.delay_ms:
         send()
-        return
+        return False
 
     def late_send() -> None:
-        if not transport.is_closing():
-            send()
+        try:
+            if not transport.is_closing():
+                send()
+        finally:
+            if done is not None:
+                done()
 
     asyncio.get_running_loop().call_later(faults.delay_ms / 1000, late_send)
+    return True
 
 
 class _FaultyTransport:
@@ -166,19 +177,40 @@ class _FaultyTransport:
         self._transport = transport
         self._faults = faults
         self._device = device
+        # Answers waiting for their delay, and a close asked for meanwhile
+        self._pending = 0
+        self._close_requested = False
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._transport, name)
 
+    def _later(self, send: Callable[[], None]) -> None:
+        if _send_with_faults(self._transport, self._faults, self._device, send, self._sent_late):
+            self._pending += 1
+
+    def _sent_late(self) -> None:
+        self._pending -= 1
+        if self._close_requested and not self._pending:
+            self._transport.close()
+
     def write(self, data: bytes) -> None:
-        _send_with_faults(self._transport, self._faults, self._device, lambda: self._transport.write(data))
+        self._later(lambda: self._transport.write(data))
+
+    def close(self) -> None:
+        # A simulator that answers and closes at once (an error
+        # notification, then the close): the late answer still goes out
+        # first. Closing right away dropped it.
+        if self._pending:
+            self._close_requested = True
+        else:
+            self._transport.close()
 
 
 class _FaultyDatagramTransport(_FaultyTransport):
     """A UDP endpoint whose answers are delayed or dropped"""
 
     def sendto(self, data: bytes, addr: Any = None) -> None:
-        _send_with_faults(self._transport, self._faults, self._device, lambda: self._transport.sendto(data, addr))
+        self._later(lambda: self._transport.sendto(data, addr))
 
 
 class _FaultyProtocol(asyncio.Protocol):
