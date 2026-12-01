@@ -253,8 +253,9 @@ class SLMPHandler(BaseProtocolHandler):
         super().__init__(ip_address, port or PROTOCOL_PORTS[Protocol.SLMP], **kwargs)
         self._client: Any = None
         self._detect = frame is None and ascii is None
-        # The last detection got no answer / connect() is the reconnect of
-        # a read (after a request that was not answered), see connect()
+        # A detection of this scan got no answer (begin_scan() clears it) /
+        # connect() is the reconnect of a read (after a request that was not
+        # answered), see connect()
         self._detect_failed = False
         self._reconnect_in_read = False
         self.detected_options: Dict[str, int] = {}
@@ -318,14 +319,22 @@ class SLMPHandler(BaseProtocolHandler):
         # Kept by the collector for its next connections (targets[].options)
         self.detected_options = {"frame": int(self.FRAME[0]), "ascii": int(self._ascii)}
 
+    def begin_scan(self) -> None:
+        """A new scan or cycle may detect the settings once more (see connect())"""
+        self._detect_failed = False
+
     async def connect(self) -> bool:
         """Establish SLMP connection"""
-        # Not in the reconnect of a read once a detection got no answer:
-        # every unanswered request reconnects, and the detection (up to four
-        # probes, each with its own timeout and connection) would be added
-        # to each of them - an unanswered request must cost one timeout.
-        # The connection of the next scan or cycle, and the recovery of a
-        # lost link, detect again: a PLC that comes up later is still found.
+        # Not in the reconnect of a read once a detection of this scan got
+        # no answer: every unanswered request reconnects, and the detection
+        # (up to four probes, each with its own timeout and connection)
+        # would be added to each of them - an unanswered request must cost
+        # one timeout. The next scan or cycle (begin_scan) and the recovery
+        # of a lost link detect again: a port that was silent and answers
+        # later, in whatever frame and data code, is still found. The
+        # handler stays connected to a port that is open but silent, so
+        # without begin_scan() the reconnect of a read would be the only
+        # one left and the settings were never detected again.
         if self._detect and not (self._reconnect_in_read and self._detect_failed):
             await self._detect_settings()
         try:

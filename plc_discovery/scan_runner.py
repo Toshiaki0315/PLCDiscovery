@@ -174,6 +174,11 @@ class ResultWriter:
 
 async def collect_items(collector: PLCDataCollector, items: Optional[Sequence[ScanItem]]) -> List[DataPoint]:
     """Read the requested ranges / tags in order; ``None`` runs a full scan"""
+    # A scan (or one cycle of a periodic scan) starts here. Optional: only
+    # collectors whose handler keeps something for one scan have it.
+    begin_scan = getattr(collector, "begin_scan", None)
+    if callable(begin_scan):
+        begin_scan()
     if items is None:
         return await collector.collect_full_scan()
     points: List[DataPoint] = []

@@ -192,6 +192,13 @@ class PLCDataCollector:
             self._absorb_request_counts()
             self._handler = None
 
+    def begin_scan(self) -> None:
+        """A scan (or a cycle of a periodic scan) starts: tell the handler"""
+        handler = self._handler
+        begin = getattr(handler, "begin_scan", None)
+        if callable(begin):
+            begin()
+
     async def _ensure_link(self) -> bool:
         """
         Make sure the handler is connected before reading.
