@@ -1341,3 +1341,31 @@ def test_a_port_silent_at_first_is_detected_once_it_answers_in_a_later_cycle():
                 await collector.disconnect()
 
         assert asyncio.run(run()) == (StatusCode.NG_TIMEOUT, True, StatusCode.OK, 7)
+
+
+def test_slmp_settings_are_detected_once_per_scan_of_a_silent_port(monkeypatch):
+    # The first scan cleared the failed detection of the connection made just
+    # before it and detected again in the first reconnect of a read
+    from plc_discovery import probes
+    from plc_discovery.collector import PLCDataCollector
+    from plc_discovery.scan_runner import collect_items
+
+    identify = MagicMock(return_value=None)
+    monkeypatch.setattr(probes, "identify_slmp", identify)
+    config = NetworkConfig(packet_interval_ms=0, retry_interval_ms=0, request_timeout_ms=200, discovery_timeout_ms=100)
+    with serve(SilentProtocol) as port:
+
+        async def run():
+            collector = PLCDataCollector(PLCInfo("127.0.0.1", protocol=Protocol.SLMP, port=port), config)
+            await collector.connect()
+            counts = [identify.call_count]
+            try:
+                for _ in range(3):
+                    await collect_items(collector, [DeviceRange(DeviceType.D, 0, 0)])
+                    counts.append(identify.call_count)
+                return counts
+            finally:
+                await collector.disconnect()
+
+        # The connection detects for the first scan; every later scan once
+        assert asyncio.run(run()) == [1, 1, 2, 3]

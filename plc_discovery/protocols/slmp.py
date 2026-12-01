@@ -258,6 +258,9 @@ class SLMPHandler(BaseProtocolHandler):
         # answered), see connect()
         self._detect_failed = False
         self._reconnect_in_read = False
+        # begin_scan() was called: a scan has started since the handler was
+        # made (the first connection detects for the first scan)
+        self._scan_begun = False
         self.detected_options: Dict[str, int] = {}
         # Answer to Read CPU Model Name when the settings were detected
         self.identity: Optional[Dict[str, Any]] = None
@@ -321,7 +324,12 @@ class SLMPHandler(BaseProtocolHandler):
 
     def begin_scan(self) -> None:
         """A new scan or cycle may detect the settings once more (see connect())"""
-        self._detect_failed = False
+        if self._scan_begun:
+            self._detect_failed = False
+        # The first scan keeps a failure of the first connection, made just
+        # before it: clearing it there detected twice in the first scan
+        # (that connection, then the first reconnect of a read)
+        self._scan_begun = True
 
     async def connect(self) -> bool:
         """Establish SLMP connection"""
