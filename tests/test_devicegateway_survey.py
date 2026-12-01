@@ -1312,3 +1312,32 @@ def test_the_extras_dialog_waits_until_it_is_shown_before_the_grab():
 
     source = (Path(__file__).resolve().parent.parent / "simulators" / "simulator_gui.py").read_text(encoding="utf-8")
     assert 0 < source.index("dialog.wait_visibility()") < source.index("dialog.grab_set()")
+
+
+def test_a_port_silent_at_first_is_detected_once_it_answers_in_a_later_cycle():
+    # The handler stays connected to a port that is open but silent, so the
+    # only reconnects left were those of a read - where the detection was
+    # skipped for good after its first failure: a PLC answering in ASCII
+    # code from the second cycle on stayed NG_TIMEOUT
+    from plc_discovery.collector import PLCDataCollector
+    from plc_discovery.scan_runner import collect_items
+
+    config = NetworkConfig(packet_interval_ms=0, retry_interval_ms=0, request_timeout_ms=200, discovery_timeout_ms=100)
+    device = SLMPDevice([])
+    device.write_words("D", 0, [7])
+    answering_now = []
+    with serve(lambda: SLMPASCIIProtocol(device) if answering_now else SilentProtocol()) as port:
+
+        async def run():
+            collector = PLCDataCollector(PLCInfo("127.0.0.1", protocol=Protocol.SLMP, port=port), config)
+            await collector.connect()
+            try:
+                silent = await collect_items(collector, [DeviceRange(DeviceType.D, 0, 0)])
+                still_connected = collector.is_connected
+                answering_now.append(True)  # new connections are answered, in ASCII code
+                later = await collect_items(collector, [DeviceRange(DeviceType.D, 0, 0)])
+                return silent[0].status, still_connected, later[0].status, later[0].value
+            finally:
+                await collector.disconnect()
+
+        assert asyncio.run(run()) == (StatusCode.NG_TIMEOUT, True, StatusCode.OK, 7)

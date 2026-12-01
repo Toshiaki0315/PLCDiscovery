@@ -838,6 +838,12 @@ class BaseProtocolHandler(ABC):
             self._needs_reconnect = True
         return ok
 
+    def begin_scan(self) -> None:
+        """
+        Called by the collector when a scan, or a cycle of a periodic scan,
+        starts. Handlers reset what they keep for one scan only.
+        """
+
     def mark_needs_reconnect(self) -> None:
         """Re-establish the connection before the next request"""
         self._needs_reconnect = True
