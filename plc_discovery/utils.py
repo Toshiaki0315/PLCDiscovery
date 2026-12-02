@@ -165,7 +165,11 @@ def open_private(path: Any, mode: str = "w", **kwargs: Any) -> IO[Any]:
     Windows ignores it). ``mode`` is "w", "a", "wb" or "ab".
     """
     flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if mode.startswith("a") else os.O_TRUNC)
-    flags |= getattr(os, "O_BINARY", 0) if "b" in mode else 0
+    # Windows: always binary at the descriptor, as open() with a path does.
+    # A descriptor opened without it translates "\n" to "\r\n" itself, on
+    # top of Python's text layer: CSV rows ended in "\r\r\n" (blank rows in
+    # Excel) and every other line break was doubled.
+    flags |= getattr(os, "O_BINARY", 0)
     descriptor = os.open(path, flags, PRIVATE_FILE_MODE)
     try:
         return open(descriptor, mode, **kwargs)

@@ -235,3 +235,37 @@ def test_ci_token_is_read_only_and_actions_are_pinned_to_commits():
     assert re.search(r"^permissions:\n  contents: read$", workflow, re.M)
     uses = re.findall(r"uses:\s*(\S+)", workflow)
     assert uses and all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses), uses
+
+
+def test_private_files_are_opened_binary_at_the_descriptor(monkeypatch, tmp_path):
+    # Windows: a descriptor opened without O_BINARY translates "\n" itself,
+    # so CSV rows written through it ended in "\r\r\n"
+    monkeypatch.setattr(os, "O_BINARY", 0x8000, raising=False)
+    seen = []
+    real_open = os.open
+
+    def recording_open(path, flags, mode=0o777):
+        seen.append(flags)
+        # The bit means something else outside Windows: not passed on there
+        return real_open(path, flags if sys.platform.startswith("win") else flags & ~0x8000, mode)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    for mode in ("w", "a", "wb", "ab"):
+        utils.open_private(tmp_path / f"f_{mode}", mode).close()
+    assert len(seen) == 4 and all(flags & 0x8000 for flags in seen)
+
+
+def test_csv_rows_end_in_a_single_crlf(tmp_path):
+    exporter = CSVExporter(str(tmp_path))
+    point = DataPoint(address="D0", value=1, raw_hex="0001", status=StatusCode.OK, timestamp="t")
+    data = Path(exporter.export_plc_data([point], "192.168.0.10")).read_bytes()
+    assert b"\r\r\n" not in data and data.count(b"\r\n") == 2
+
+
+def test_gui_settings_check_does_not_warn_about_its_own_temporary_file(caplog):
+    from plc_discovery import settings_file
+
+    config = {"version": "1.0", "notifications": [{"name": "h", "type": "webhook", "url": "https://example.com/x"}]}
+    with caplog.at_level(logging.WARNING, logger="plc_discovery.config_loader"):
+        assert settings_file.validate(config) == []
+    assert not any("chmod 600" in r.getMessage() for r in caplog.records)

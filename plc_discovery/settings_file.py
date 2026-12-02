@@ -21,6 +21,7 @@ except ImportError:  # pragma: no cover - PyYAML is a dependency
     YAML_AVAILABLE = False
 
 from .config_loader import ConfigLoader
+from .utils import open_private
 
 # Default settings file: the one the CLI documents (python plc_scanner.py -c plc_config.yaml)
 DEFAULT_SETTINGS_FILE = "plc_config.yaml"
@@ -74,7 +75,9 @@ def validate(config: Dict[str, Any]) -> List[str]:
     """Errors the CLI would report for this configuration"""
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, "check.yaml")
-        with open(path, "w", encoding="utf-8") as f:
+        # Private like the file it stands for: the loader warns about a
+        # config with notification secrets that other users can read
+        with open_private(path, "w", encoding="utf-8") as f:
             yaml.safe_dump(config, f, allow_unicode=True, sort_keys=False)
         loader = ConfigLoader(path)
         loader.load()
