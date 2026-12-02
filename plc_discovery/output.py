@@ -15,7 +15,7 @@ from typing import IO, Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .config import DataPoint, PLCInfo, Protocol, StatusCode
 from .survey import RANGES_HEADERS, SUMMARY_HEADERS, address_runs, summary_row
-from .utils import get_file_timestamp, get_timestamp, melsec_address
+from .utils import get_file_timestamp, get_timestamp, melsec_address, open_private
 
 logger = logging.getLogger(__name__)
 
@@ -234,7 +234,8 @@ class CSVExporter:
         # (CP932, EUC-JP, ASCII, ...) a character it lacks becomes "?";
         # failing there left a truncated file, in every cycle of a scan.
         errors = "strict" if encoding.lower().startswith("utf") else "replace"
-        return open(filepath, mode, newline="", encoding=encoding, errors=errors)
+        # A new file is readable by its owner only (open_private)
+        return open_private(filepath, mode, newline="", encoding=encoding, errors=errors)
 
     def _ensure_output_dir(self):
         """Create output directory if it doesn't exist"""

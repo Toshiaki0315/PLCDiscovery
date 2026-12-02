@@ -5,10 +5,13 @@ Utility functions for PLC Discovery Tool
 import asyncio
 import ipaddress
 import logging
+import os
 import re
 import socket
+import stat
+import sys
 from datetime import datetime
-from typing import Any, Awaitable, Dict, Generator, Iterable, List, Optional, Tuple, TypeVar
+from typing import IO, Any, Awaitable, Dict, Generator, Iterable, List, Optional, Tuple, TypeVar
 
 from .config import MANUFACTURER_OUI, StatusCode
 
@@ -149,15 +152,62 @@ def is_virtual_interface(name: str) -> bool:
     return lowered.startswith(VIRTUAL_NAME_PREFIXES)
 
 
+# Mode of files the tool creates: they hold PLC addresses, models and
+# values (an inventory of the plant) or webhook secrets, so they are
+# readable by their owner only. Existing files keep their permissions.
+PRIVATE_FILE_MODE = 0o600
+
+
+def open_private(path: Any, mode: str = "w", **kwargs: Any) -> IO[Any]:
+    """
+    open() for a file the tool writes: a file that does not exist yet is
+    created readable and writable by its owner only (PRIVATE_FILE_MODE;
+    Windows ignores it). ``mode`` is "w", "a", "wb" or "ab".
+    """
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if mode.startswith("a") else os.O_TRUNC)
+    flags |= getattr(os, "O_BINARY", 0) if "b" in mode else 0
+    descriptor = os.open(path, flags, PRIVATE_FILE_MODE)
+    try:
+        return open(descriptor, mode, **kwargs)
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def create_private(path: Any) -> None:
+    """Create an empty private file unless it exists (for files that another
+    library creates, e.g. an SQLite database or a logging.FileHandler)"""
+    open_private(path, "a").close()
+
+
+def readable_by_others(path: Any) -> bool:
+    """True when users other than the owner may read the file (POSIX only)"""
+    if sys.platform.startswith("win"):
+        return False
+    try:
+        return bool(os.stat(path).st_mode & (stat.S_IRGRP | stat.S_IROTH))
+    except OSError:
+        return False
+
+
+def windows_system_command(name: str) -> str:
+    """
+    Full path of a Windows system program (``arp.exe``, ...). Windows looks
+    for a program given by name in the current folder first, so a program
+    of that name placed there (e.g. in a downloads folder) would run instead.
+    """
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    return os.path.join(root, "System32", name)
+
+
 def _networks_from_os() -> List[Tuple[str, str, str]]:
     """IPv4 interfaces via the OS's own tools (no extra packages, no admin rights)"""
     import subprocess
-    import sys
 
     if sys.platform.startswith("win"):
         commands = [
             [
-                "powershell",
+                windows_system_command(r"WindowsPowerShell\v1.0\powershell.exe"),
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
@@ -427,7 +477,6 @@ def read_arp_cache(timeout: float = 5.0) -> Dict[str, str]:
     Returns an empty dict if the cache cannot be read.
     """
     import subprocess
-    import sys
 
     if sys.platform.startswith("linux"):
         try:
@@ -436,7 +485,7 @@ def read_arp_cache(timeout: float = 5.0) -> Dict[str, str]:
         except OSError:
             pass  # fall back to the arp command
 
-    command = ["arp", "-a"] if sys.platform.startswith("win") else ["arp", "-an"]
+    command = [windows_system_command("arp.exe"), "-a"] if sys.platform.startswith("win") else ["arp", "-an"]
     try:
         result = subprocess.run(command, capture_output=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError) as e:

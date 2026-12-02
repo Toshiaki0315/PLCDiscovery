@@ -41,6 +41,12 @@ services:
     # bridge network. Use the host network instead (Linux only) and remove
     # "networks"/"depends_on" above:
     #   network_mode: host
+    # The image runs as an unprivileged user (uid 1000), so discovery skips
+    # the ARP scan (it needs root for raw sockets) and reads MAC addresses
+    # from the ARP cache. For the ARP scan as well:
+    #   user: root
+    # If your Linux user id is not 1000, run as yourself so that the output
+    # directory stays writable:  user: "1001:1001"  (see: id -u, id -g)
 
   # =========================================
   # PLC Simulators Service

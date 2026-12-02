@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 # Schema shared with the scanner (single source of truth)
 from plc_discovery.database import CREATE_TABLES_SQL, SCHEMA_VERSION  # noqa: E402
+from plc_discovery.utils import create_private  # noqa: E402
 
 
 def setup_database(db_path_text: str, force: bool = False) -> bool:
@@ -70,7 +71,8 @@ def setup_database(db_path_text: str, force: bool = False) -> bool:
     print(f"Creating database: {db_path}")
 
     try:
-        # Create database
+        # Create database (readable by its owner only)
+        create_private(db_path)
         conn = sqlite3.connect(str(db_path))
         cursor = conn.cursor()
 

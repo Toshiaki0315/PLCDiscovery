@@ -26,6 +26,7 @@ from typing import Dict, Iterator, List, Optional, Set
 
 from .config import DataPoint, PLCInfo, StatusCode
 from .report import json_safe
+from .utils import create_private
 
 logger = logging.getLogger(__name__)
 
@@ -256,6 +257,10 @@ class DatabaseExporter:
         try:
             db_path = Path(self.config.path).expanduser()
             db_path.parent.mkdir(parents=True, exist_ok=True)
+            # A new database is readable by its owner only (SQLite gives its
+            # journal files the permissions of the database file)
+            if str(self.config.path) != ":memory:":
+                create_private(db_path)
 
             self._connection = sqlite3.connect(str(db_path), check_same_thread=False)
             self._connection.row_factory = sqlite3.Row

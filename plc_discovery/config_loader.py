@@ -27,7 +27,7 @@ from .data_types import ByteOrder, DataType, DataTypeManager
 from .names import parse_byte_order, parse_device_type, parse_protocol
 from .output import normalize_csv_encoding
 from .thresholds import Threshold, threshold_from_dict
-from .utils import ip_range_error, target_address_error
+from .utils import ip_range_error, open_private, readable_by_others, target_address_error
 
 # Default configuration template
 DEFAULT_CONFIG = {
@@ -307,12 +307,28 @@ class ConfigLoader:
             # Merge with defaults
             self._merge_config(file_config)
             logger.info(f"Configuration loaded from: {path}")
+            self._warn_if_secrets_readable(path, file_config)
 
         except Exception as e:
             logger.error(f"Error loading config file: {e}")
             raise
 
         return self.config
+
+    @staticmethod
+    def _warn_if_secrets_readable(path: Path, file_config: Any) -> None:
+        """
+        Warn when other users may read a file holding notification
+        destinations: a webhook URL or an Authorization header works like a
+        password. A file copied from plc_config.example.yaml gets the usual
+        permissions (readable by everyone); the GUI saves it private.
+        """
+        destinations = file_config.get("notifications") if isinstance(file_config, dict) else None
+        if destinations and readable_by_others(path):
+            logger.warning(
+                f"{path} holds notification URLs / headers (secrets) and other users can read it: "
+                f"restrict it to your user (chmod 600 {path})"
+            )
 
     def _merge_config(self, file_config: Dict[str, Any]) -> None:
         """Recursively merge file config with defaults"""
@@ -568,7 +584,8 @@ class ConfigLoader:
         path = Path(file_path)
         suffix = path.suffix.lower()
 
-        with open(path, "w", encoding="utf-8") as f:
+        # Private: the file is meant to be filled in, webhook secrets included
+        with open_private(path, "w", encoding="utf-8") as f:
             if suffix in [".yaml", ".yml"]:
                 if not YAML_AVAILABLE:
                     raise ImportError("PyYAML is required for YAML files")

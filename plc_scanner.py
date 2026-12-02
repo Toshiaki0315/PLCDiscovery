@@ -110,7 +110,7 @@ from plc_discovery.scan_runner import (  # noqa: F401  (status_report_message re
     status_report_message,
 )
 from plc_discovery.thresholds import Threshold, ThresholdMonitor
-from plc_discovery.utils import get_timestamp, ip_range_error, sorted_addresses, wait_for
+from plc_discovery.utils import create_private, get_timestamp, ip_range_error, sorted_addresses, wait_for
 
 logger = logging.getLogger(__name__)
 
@@ -889,6 +889,7 @@ def _apply_config_logging(args: argparse.Namespace, config_loader: Optional[Conf
         try:
             path = Path(str(log_file)).expanduser()
             path.parent.mkdir(parents=True, exist_ok=True)
+            create_private(path)  # a new log file is readable by its owner only
             handler = logging.FileHandler(path, encoding="utf-8")
             handler.setFormatter(
                 logging.Formatter(str(settings.get("format") or "%(asctime)s - %(name)s - %(levelname)s - %(message)s"))

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 from .config import DataPoint, PLCInfo, StatusCode
-from .utils import sorted_addresses
+from .utils import open_private, sorted_addresses
 
 
 def json_safe(value):
@@ -156,7 +156,7 @@ class ReportGenerator:
         mode = "w" if self.config.format != ReportFormat.PDF else "wb"
         encoding = "utf-8" if self.config.format != ReportFormat.PDF else None
 
-        with open(output_path, mode, encoding=encoding) as f:
+        with open_private(output_path, mode, encoding=encoding) as f:
             if self.config.format == ReportFormat.PDF:
                 f.write(content.encode("utf-8") if isinstance(content, str) else content)
             else:

@@ -12,21 +12,28 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    libffi-dev \
-    && rm -rf /var/lib/apt/lists/*
+# Unprivileged user the images run as (uid 1000: usually the first user of
+# a Linux host, so a bind-mounted output directory is writable)
+RUN useradd --uid 1000 --user-group --no-create-home --shell /usr/sbin/nologin app
 
 # ---------------------------------------------------
 # Builder stage: Install Python dependencies
 # ---------------------------------------------------
 FROM base as builder
 
+# The compiler is needed to build netifaces only: it stays in this stage and
+# is not part of the images that are run
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    libffi-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 # Installed under /install and copied to /usr/local below (not /root/.local):
-# the packages stay usable when the container runs as another user
-COPY requirements.txt requirements-optional.txt ./
-RUN pip install --prefix=/install -r requirements.txt -r requirements-optional.txt
+# the packages stay usable when the container runs as another user.
+# requirements.lock: the tested versions, checked against their hashes
+COPY requirements.lock requirements-optional.txt ./
+RUN pip install --prefix=/install --require-hashes -r requirements.lock \
+    && pip install --prefix=/install --no-deps -r requirements-optional.txt
 
 # ---------------------------------------------------
 # Production stage
@@ -45,12 +52,15 @@ COPY type_mapping.example.json .
 # Output directory. The default output path ./plc_scan_results points to
 # /app/output, the directory mounted in README / docker-compose (results
 # were otherwise written inside the container and lost with --rm)
-RUN mkdir -p /app/output && ln -s /app/output /app/plc_scan_results
+RUN mkdir -p /app/output && ln -s /app/output /app/plc_scan_results && chown app:app /app/output
 
-# The container runs as root by default: the ARP scan of discovery needs raw
-# sockets, and results are written to a bind-mounted host directory. Data
-# collection needs neither; to run it as your own user (Linux):
-#   docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)/plc_scan_results:/app/output" plc-scanner ...
+# Not root: a flaw in the tool or a library cannot take over the container
+# as root. Discovery then skips the ARP scan (raw sockets need root) and
+# takes MAC addresses from the ARP cache; data collection is not affected.
+#   Your own user id (Linux, if it is not 1000):
+#     docker run --rm --user "$(id -u):$(id -g)" -v "$(pwd)/plc_scan_results:/app/output" plc-scanner ...
+#   ARP scan of discovery (with --network host):  docker run --rm --user root ...
+USER app
 
 # Default command
 ENTRYPOINT ["python", "plc_scanner.py"]
@@ -60,6 +70,10 @@ CMD ["--help"]
 # Development stage (includes dev dependencies)
 # ---------------------------------------------------
 FROM base as development
+
+# A compiler for packages without a wheel (development only)
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libffi-dev \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt requirements-dev.txt ./
 RUN pip install -r requirements.txt -r requirements-dev.txt
@@ -76,8 +90,7 @@ CMD ["python", "-m", "pytest", "tests/", "-v"]
 # ---------------------------------------------------
 FROM base as simulator
 
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+COPY --from=builder /install /usr/local
 
 COPY simulators/ ./simulators/
 COPY plc_discovery/ ./plc_discovery/
@@ -87,6 +100,7 @@ EXPOSE 5001 1502 44818 44819 44820 1102 9600/tcp 9600/udp
 
 # Inside the container the simulators must listen on all interfaces;
 # docker-compose publishes them on the host's loopback only
+USER app
 CMD ["python", "simulators/run_all.py", "--host", "0.0.0.0"]
 
 

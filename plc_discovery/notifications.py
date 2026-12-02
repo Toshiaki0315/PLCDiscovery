@@ -18,6 +18,8 @@ import asyncio
 import json
 import logging
 import time
+import urllib.error
+import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -149,13 +151,32 @@ def _is_success(status: int) -> bool:
     return 200 <= status < 300
 
 
+def _is_redirect(status: int) -> bool:
+    return 300 <= status < 400
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """
+    Never follow a redirect: urllib sends the request again with all its
+    headers, an Authorization header included, to whatever host the answer
+    names. The 3xx answer is returned as the status instead.
+    """
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
 def _urlopen_status(req: Any, timeout: float) -> int:
     """Blocking urllib POST; run via asyncio.to_thread so the event loop
-    (and any PLC communication on it) is not blocked"""
-    import urllib.request
-
-    with urllib.request.urlopen(req, timeout=timeout) as response:
-        return int(response.status)
+    (and any PLC communication on it) is not blocked. Redirects are not
+    followed (_NoRedirect); an HTTP error answer is returned as its status."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=timeout) as response:
+            return int(response.status)
+    except urllib.error.HTTPError as e:
+        e.close()
+        return int(e.code)
 
 
 class NotificationHandler(ABC):
@@ -210,12 +231,12 @@ class NotificationHandler(ABC):
                             json=payload,
                             headers=headers,
                             timeout=aiohttp.ClientTimeout(total=self.config.timeout_seconds),
+                            # Not followed, as with urllib (_NoRedirect)
+                            allow_redirects=False,
                         ) as response:
                             status = response.status
                             body = "" if _is_success(status) else await response.text()
                 else:
-                    import urllib.request
-
                     req = urllib.request.Request(
                         self.config.url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
                     )
@@ -224,6 +245,14 @@ class NotificationHandler(ABC):
                 if _is_success(status):
                     logger.debug(f"{self.label} sent successfully: {self.config.name}")
                     return True
+                if _is_redirect(status):
+                    # Sending again cannot help; following it could hand the
+                    # headers (a token) to another host
+                    logger.error(
+                        f"{self.label} answered a redirect ({status}), which is not followed: "
+                        f"set the final URL of {self.config.name}"
+                    )
+                    return False
                 logger.warning(f"{self.label} failed: {status} {body}".rstrip())
             except Exception as e:
                 logger.warning(f"{self.label} attempt {attempt + 1} failed: {e}")
@@ -457,6 +486,11 @@ class NotificationManager:
 
         self._handlers[config.name] = handler_class(config)
         logger.info(f"Added notification handler: {config.name} ({config.type})")
+        if config.enabled and str(config.url or "").lower().startswith("http://"):
+            logger.warning(
+                f"Notification {config.name}: the URL is http://, so the messages (PLC addresses and values) "
+                "and any Authorization header are sent unencrypted; use https://"
+            )
 
     def add_webhook(
         self,

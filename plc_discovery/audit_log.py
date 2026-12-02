@@ -13,7 +13,9 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, TextIO
+from typing import IO, Any, Dict, List, Optional
+
+from .utils import open_private
 
 logger = logging.getLogger(__name__)
 
@@ -83,7 +85,7 @@ class AuditLogger:
         self.enabled = enabled
         self.console_output = console_output
         self._session_id = self._generate_session_id()
-        self._file_handle: Optional[TextIO] = None
+        self._file_handle: Optional[IO[str]] = None
         self._write_lock = threading.Lock()
         self._initialized = True
 
@@ -141,7 +143,7 @@ class AuditLogger:
         try:
             path = Path(self.log_file).expanduser()
             path.parent.mkdir(parents=True, exist_ok=True)
-            self._file_handle = open(path, "a", encoding="utf-8")
+            self._file_handle = open_private(path, "a", encoding="utf-8")
             logger.info(f"Audit log opened: {self.log_file}")
         except Exception as e:
             logger.error(f"Failed to open audit log file: {e}")
