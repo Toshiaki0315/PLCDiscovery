@@ -22,9 +22,11 @@ RUN useradd --uid 1000 --user-group --no-create-home --shell /usr/sbin/nologin a
 FROM base AS builder
 
 # The compiler is needed to build netifaces only: it stays in this stage and
-# is not part of the images that are run
+# is not part of the images that are run. libc6-dev: the C headers
+# (stdlib.h), which gcc does not bring with --no-install-recommends
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
+    libc6-dev \
     libffi-dev \
     && rm -rf /var/lib/apt/lists/*
 
@@ -72,7 +74,7 @@ CMD ["--help"]
 FROM base AS development
 
 # A compiler for packages without a wheel (development only)
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libffi-dev \
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libffi-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt requirements-dev.txt ./
