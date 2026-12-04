@@ -630,7 +630,7 @@ def test_type_mapping_file_follows_cli_byte_order(monkeypatch, tmp_path):
 
 def test_docker_default_output_is_the_mounted_directory():
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    production = dockerfile.split("FROM base as production", 1)[1].split("FROM base as", 1)[0]
+    production = dockerfile.split("FROM base AS production", 1)[1].split("FROM base AS", 1)[0]
     assert "ln -s /app/output /app/plc_scan_results" in production
     assert plc_scanner_default_output() == "./plc_scan_results"
     compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, Dict, Lis
 from plc_discovery import settings_file
 from plc_discovery.audit_log import get_audit_logger, init_audit_logger
 from plc_discovery.config import NetworkConfig
-from plc_discovery.config_loader import is_known_encoding
+from plc_discovery.config_loader import is_known_encoding, log_rotation
 from plc_discovery.database import DatabaseConfig, DatabaseExporter
 from plc_discovery.notifications import (
     CONFIGURABLE_EVENTS,
@@ -285,8 +285,11 @@ class SettingsTabsMixin:
                     raise ValueError("名前を入力してください。")
                 if any(d.get("name") == name for i, d in enumerate(self.notify_destinations) if i != index):
                     raise ValueError(f"名前「{name}」はすでに使われています。")
-                if not url.lower().startswith(("http://", "https://")):
-                    raise ValueError("URL は http:// または https:// で始めてください。")
+                # ${NAME}: the URL (or its secret part) comes from an environment variable
+                if not url.lower().startswith(("http://", "https://", "${")):
+                    raise ValueError(
+                        "URL は http:// または https:// で始めてください（環境変数を使う場合は ${名前}）。"
+                    )
                 number_error = "タイムアウトは正の数、送信回数は 1 以上の整数にしてください。"
                 try:
                     timeout = float(v_timeout.get())
@@ -690,7 +693,8 @@ class SettingsTabsMixin:
                     # own thread: do not close it underneath
                     logging.info("監査ログの切り替えは、実行中の処理が終わってから設定を読み込み直すと反映されます")
                     return
-                init_audit_logger(str(audit_file), enabled=True)
+                max_bytes, backup_count = log_rotation(log_settings)
+                init_audit_logger(str(audit_file), enabled=True, max_bytes=max_bytes, backup_count=backup_count)
                 get_audit_logger().log_session_start({"source": "gui"})
                 logging.info(f"監査ログを記録します: {audit_file}")
         except Exception as e:

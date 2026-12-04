@@ -17,6 +17,8 @@ Supports:
 import asyncio
 import json
 import logging
+import os
+import re
 import time
 import urllib.error
 import urllib.request
@@ -79,6 +81,57 @@ EVENT_ALSO_FOR = {
 
 # Notification destination types offered in configuration
 NOTIFICATION_TYPES = ("webhook", "slack", "teams")
+
+# ${NAME} in a destination's url or header values is replaced by the
+# environment variable NAME when the destination is set up, so the secret
+# itself need not be written in the settings file (only ${...}: a "$" of
+# a real URL or token is left alone)
+_ENV_REFERENCE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def expand_env(value: Any, missing: Optional[List[str]] = None) -> Any:
+    """
+    ``value`` with each ${NAME} replaced by the environment variable NAME
+    (values other than strings are returned as they are). The names of
+    variables that are not set are appended to ``missing``; they are
+    replaced by an empty string.
+    """
+    if not isinstance(value, str):
+        return value
+
+    def replace(match: "re.Match[str]") -> str:
+        name = match.group(1)
+        if name in os.environ:
+            return os.environ[name]
+        if missing is not None:
+            missing.append(name)
+        return ""
+
+    return _ENV_REFERENCE.sub(replace, value)
+
+
+def destination_secrets(destination: Dict[str, Any]) -> Tuple[Any, Dict[str, Any], List[str]]:
+    """
+    (url, headers, names of unset variables) of a notifications[] entry,
+    with ${NAME} references replaced by their environment variables
+    """
+    missing: List[str] = []
+    url = expand_env(destination.get("url") or destination.get("webhook_url"), missing)
+    headers = destination.get("headers") or {}
+    if isinstance(headers, dict):
+        headers = {key: expand_env(value, missing) for key, value in headers.items()}
+    return url, headers, missing
+
+
+def holds_literal_secret(destination: Any) -> bool:
+    """True when a notifications[] entry has a url or header value written
+    in the file itself rather than taken from the environment (${NAME})"""
+    if not isinstance(destination, dict):
+        return False
+    headers = destination.get("headers")
+    values = [destination.get("url"), destination.get("webhook_url")]
+    values += list(headers.values()) if isinstance(headers, dict) else []
+    return any(isinstance(v, str) and v.strip() and not _ENV_REFERENCE.search(v) for v in values)
 
 
 class NotificationPriority(Enum):
@@ -767,11 +820,21 @@ class NotificationManager:
                     except ValueError:
                         logger.warning(f"Unknown event type: {event_str}")
 
+                name = notif_config.get("name", "unnamed")
+                url, headers, missing = destination_secrets(notif_config)
+                if missing and notif_config.get("enabled", True):
+                    # Sending to a URL without its secret part would fail
+                    # (or reach the wrong place) on every event
+                    logger.error(
+                        f"Notification '{name}' is not used: environment variable(s) "
+                        f"{', '.join(sorted(set(missing)))} not set"
+                    )
+                    continue
                 destination = NotificationConfig(
-                    name=notif_config.get("name", "unnamed"),
+                    name=name,
                     type=notif_config.get("type", "webhook"),
-                    url=notif_config.get("url") or notif_config.get("webhook_url"),
-                    headers=notif_config.get("headers", {}),
+                    url=url,
+                    headers=headers,
                     events=events,
                     enabled=notif_config.get("enabled", True),
                     timeout_seconds=notif_config.get("timeout", 10.0),

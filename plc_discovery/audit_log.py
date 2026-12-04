@@ -15,7 +15,7 @@ from enum import Enum
 from pathlib import Path
 from typing import IO, Any, Dict, List, Optional
 
-from .utils import open_private
+from .utils import open_private, rotate_file
 
 logger = logging.getLogger(__name__)
 
@@ -80,10 +80,22 @@ class AuditLogger:
     # get_audit_logger(). The class itself is not a singleton: a singleton
     # silently ignored the log file passed to a later init_audit_logger().
 
-    def __init__(self, log_file: Optional[str] = None, enabled: bool = True, console_output: bool = False):
+    def __init__(
+        self,
+        log_file: Optional[str] = None,
+        enabled: bool = True,
+        console_output: bool = False,
+        max_bytes: int = 0,
+        backup_count: int = 0,
+    ):
         self.log_file = log_file
         self.enabled = enabled
         self.console_output = console_output
+        # Rotation: a file that reaches max_bytes becomes <name>.1 and the
+        # last backup_count old files are kept (0: the file only grows)
+        self.max_bytes = max_bytes
+        self.backup_count = backup_count
+        self._rotation_retry_size = 0  # after a failed rotation: size of the next attempt
         self._session_id = self._generate_session_id()
         self._file_handle: Optional[IO[str]] = None
         self._write_lock = threading.Lock()
@@ -164,6 +176,8 @@ class AuditLogger:
                 return
 
             if self._file_handle:
+                self._rotate_if_full(len(line.encode("utf-8")))
+            if self._file_handle:
                 try:
                     self._file_handle.write(line)
                     self._file_handle.flush()
@@ -177,6 +191,38 @@ class AuditLogger:
                     # e.g. a tag name the console encoding cannot show: the
                     # read being recorded must not fail for it
                     logger.debug(f"Audit console output failed: {e}")
+
+    def _rotate_if_full(self, next_record_size: int) -> None:
+        """Start a new file when the next record would take the current one
+        past max_bytes (called with the write lock held; a record is never
+        split). A rotation that fails (another program holds the file open
+        on Windows) keeps appending to the same file."""
+        if self.max_bytes <= 0 or self.backup_count <= 0 or not self._file_handle or not self.log_file:
+            return
+        try:
+            size = self._file_handle.tell()
+            if size == 0 or size + next_record_size <= max(self.max_bytes, self._rotation_retry_size):
+                return
+        except (OSError, ValueError):
+            return
+        path = Path(self.log_file).expanduser()
+        try:
+            self._file_handle.close()
+        except Exception as e:
+            logger.debug(f"Closing the audit log before its rotation failed: {e}")
+        self._file_handle = None
+        try:
+            rotate_file(path, self.backup_count)
+            self._rotation_retry_size = 0
+        except OSError as e:
+            # Tried again once the file has grown by max_bytes more, not
+            # before every record
+            self._rotation_retry_size = size + self.max_bytes
+            logger.error(f"Cannot rotate the audit log {path} (appending to it): {e}")
+        try:
+            self._file_handle = open_private(path, "a", encoding="utf-8")
+        except Exception as e:
+            logger.error(f"Failed to reopen the audit log after its rotation: {e}")
 
     def _create_event(self, event_type: AuditEventType, **kwargs: Any) -> AuditEvent:
         """Create audit event with common fields"""
@@ -362,13 +408,24 @@ def get_audit_logger() -> AuditLogger:
 
 
 def init_audit_logger(
-    log_file: Optional[str] = None, enabled: bool = True, console_output: bool = False
+    log_file: Optional[str] = None,
+    enabled: bool = True,
+    console_output: bool = False,
+    max_bytes: int = 0,
+    backup_count: int = 0,
 ) -> AuditLogger:
-    """Initialize (or re-initialize) the global audit logger"""
+    """Initialize (or re-initialize) the global audit logger (rotated at
+    max_bytes, keeping backup_count old files; see config_loader.log_rotation)"""
     global _audit_logger
     if _audit_logger is not None:
         _audit_logger.close()
-    _audit_logger = AuditLogger(log_file=log_file, enabled=enabled, console_output=console_output)
+    _audit_logger = AuditLogger(
+        log_file=log_file,
+        enabled=enabled,
+        console_output=console_output,
+        max_bytes=max_bytes,
+        backup_count=backup_count,
+    )
     return _audit_logger
 
 

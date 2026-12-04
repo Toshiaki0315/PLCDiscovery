@@ -3,15 +3,17 @@ Utility functions for PLC Discovery Tool
 """
 
 import asyncio
+import io
 import ipaddress
 import logging
+import logging.handlers
 import os
 import re
 import socket
 import stat
 import sys
 from datetime import datetime
-from typing import IO, Any, Awaitable, Dict, Generator, Iterable, List, Optional, Tuple, TypeVar
+from typing import IO, Any, Awaitable, Dict, Generator, Iterable, List, Optional, Tuple, TypeVar, cast
 
 from .config import MANUFACTURER_OUI, StatusCode
 
@@ -182,6 +184,33 @@ def create_private(path: Any) -> None:
     """Create an empty private file unless it exists (for files that another
     library creates, e.g. an SQLite database or a logging.FileHandler)"""
     open_private(path, "a").close()
+
+
+def rotate_file(path: Any, backup_count: int) -> None:
+    """
+    Keep the last ``backup_count`` generations of a log file: path.1 becomes
+    path.2 and so on, the oldest is replaced, and path itself becomes
+    path.1 (the names logging's RotatingFileHandler uses). The caller
+    creates the new path; it must have closed the old one first (Windows
+    cannot rename an open file).
+    """
+    base = os.fspath(path)
+    for generation in range(backup_count - 1, 0, -1):
+        older = f"{base}.{generation}"
+        if os.path.exists(older):
+            os.replace(older, f"{base}.{generation + 1}")
+    if os.path.exists(base):
+        os.replace(base, f"{base}.1")
+
+
+class PrivateRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    """A RotatingFileHandler whose new files (the first one and each one
+    started after a rotation) are readable by their owner only"""
+
+    def _open(self) -> io.TextIOWrapper:
+        return cast(
+            io.TextIOWrapper, open_private(self.baseFilename, self.mode, encoding=self.encoding, errors=self.errors)
+        )
 
 
 def readable_by_others(path: Any) -> bool:

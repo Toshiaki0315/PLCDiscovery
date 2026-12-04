@@ -9,7 +9,7 @@ import json
 import logging
 import math
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, cast
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +90,11 @@ DEFAULT_CONFIG = {
         "file": None,  # Log file path (optional)
         "audit_log": None,  # Audit log file path (optional)
         "format": "%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        # Rotation of the log file and the audit log: a file that reaches
+        # max_size_mb is renamed to <name>.1 (older ones to .2, ...) and the
+        # last backup_count of them are kept. 0 MB: never rotated
+        "max_size_mb": 20,
+        "backup_count": 10,
     },
     # Data type conversion settings
     "data_types": {
@@ -192,7 +197,7 @@ KNOWN_SECTION_KEYS: Dict[str, Tuple[str, ...]] = {
     "discovery": ("enabled", "ip_ranges", "scan_same_segment", "protocols", "ports"),
     "scan": ("mode", "device_ranges", "interval_seconds", "tags", "tag_members"),
     "output": ("directory", "encoding", "format", "include_timestamp", "database", "hex_addresses", "periodic_csv"),
-    "logging": ("level", "file", "audit_log", "format"),
+    "logging": ("level", "file", "audit_log", "format", "max_size_mb", "backup_count"),
     "data_types": ("default_type", "default_byte_order", "mappings"),
     "notification_settings": ("report_interval_minutes", "min_interval_minutes"),
 }
@@ -243,6 +248,39 @@ def integer_error(value: Any, minimum: int) -> Optional[str]:
     if value < minimum:
         return f"must be >= {minimum}, got {value}"
     return None
+
+
+def log_rotation_error(logging_section: Any) -> List[str]:
+    """Errors in logging.max_size_mb / logging.backup_count"""
+    if not isinstance(logging_section, dict):
+        return []
+    errors = []
+    size = logging_section.get("max_size_mb")
+    if size is not None and (isinstance(size, bool) or not isinstance(size, (int, float)) or size < 0):
+        errors.append(f"logging.max_size_mb must be a number >= 0 (0: never rotated), got {size!r}")
+    count = logging_section.get("backup_count")
+    if count is not None:
+        error = integer_error(count, 1)
+        if error:
+            errors.append(f"logging.backup_count {error}")
+    return errors
+
+
+def log_rotation(logging_section: Any) -> Tuple[int, int]:
+    """
+    (max_bytes, backup_count) of the log file and the audit log, from a
+    logging section (defaults where a value is missing or invalid).
+    max_bytes 0: the files are never rotated.
+    """
+    defaults: Dict[str, Any] = cast(Dict[str, Any], DEFAULT_CONFIG["logging"])
+    section = logging_section if isinstance(logging_section, dict) else {}
+    if log_rotation_error(section):
+        section = {}
+    size = section.get("max_size_mb")
+    count = section.get("backup_count")
+    size = defaults["max_size_mb"] if size is None else size
+    count = defaults["backup_count"] if count is None else count
+    return int(size * 1024 * 1024), int(count)
 
 
 class ConfigLoader:
@@ -323,11 +361,15 @@ class ConfigLoader:
         password. A file copied from plc_config.example.yaml gets the usual
         permissions (readable by everyone); the GUI saves it private.
         """
+        from .notifications import holds_literal_secret
+
         destinations = file_config.get("notifications") if isinstance(file_config, dict) else None
-        if destinations and readable_by_others(path):
+        if not isinstance(destinations, list) or not any(holds_literal_secret(d) for d in destinations):
+            return  # nothing secret in the file (or only ${NAME} references)
+        if readable_by_others(path):
             logger.warning(
                 f"{path} holds notification URLs / headers (secrets) and other users can read it: "
-                f"restrict it to your user (chmod 600 {path})"
+                f"restrict it to your user (chmod 600 {path}), or take them from environment variables (${{NAME}})"
             )
 
     def _merge_config(self, file_config: Dict[str, Any]) -> None:
@@ -376,7 +418,7 @@ class ConfigLoader:
 
     def _validate_notifications(self) -> List[str]:
         """Errors in notifications[] and notification_settings"""
-        from .notifications import NOTIFICATION_TYPES, NotificationType
+        from .notifications import NOTIFICATION_TYPES, NotificationType, destination_secrets
 
         errors = []
         settings = self.config.get("notification_settings") or {}
@@ -402,8 +444,15 @@ class ConfigLoader:
             kind = str(item.get("type", "webhook")).lower()
             if kind not in NOTIFICATION_TYPES:
                 errors.append(f"{where}.type: unknown type '{kind}' (allowed: {', '.join(NOTIFICATION_TYPES)})")
-            url = item.get("url") or item.get("webhook_url")
-            if item.get("enabled", True) and not url:
+            url, _, missing = destination_secrets(item)
+            if missing and item.get("enabled", True):
+                # Checked when the settings are loaded: on a periodic run a
+                # missing variable would otherwise surface at the first event
+                errors.append(
+                    f"{where}: environment variable(s) {', '.join(sorted(set(missing)))} not set "
+                    f"(referenced as ${{NAME}} in url / headers)"
+                )
+            elif item.get("enabled", True) and not url:
                 errors.append(f"{where}.url is required for an enabled notification")
             elif url and not str(url).lower().startswith(("http://", "https://")):
                 errors.append(f"{where}.url must start with http:// or https://")
@@ -682,6 +731,8 @@ class ConfigLoader:
             errors.append(
                 f"logging.level: unknown level {log_level!r} (allowed: DEBUG, INFO, WARNING, ERROR, CRITICAL)"
             )
+
+        errors.extend(log_rotation_error(self.config.get("logging")))
 
         # Validate targets
         for i, target in enumerate(self.config.get("targets") or []):

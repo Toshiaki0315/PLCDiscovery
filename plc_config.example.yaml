@@ -183,6 +183,12 @@ logging:
   # Format of the lines in the log file
   format: "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 
+  # Rotation of the log file and the audit log: a file that reaches
+  # max_size_mb is renamed to <name>.1 (older ones to .2, ...), and the
+  # last backup_count of them are kept (0 MB: never rotated)
+  max_size_mb: 20
+  backup_count: 10
+
 # Data type conversion settings
 data_types:
   # Default data type for addresses without specific mapping
@@ -243,6 +249,9 @@ notification_settings:
 # answers again; also sent to destinations that chose scan_error),
 # threshold_exceeded (periodic scan: a value crossed a limit in thresholds,
 # and threshold_cleared when a notified value is back inside)
+# url and header values may take environment variables as ${NAME}: the
+# secret then stays out of this file (an enabled destination whose variable
+# is not set is a config error)
 notifications:
   # Webhook notification
   - name: main_webhook
@@ -253,12 +262,12 @@ notifications:
       - scan_complete
       - scan_error
     headers:
-      Authorization: "Bearer your-token"
+      Authorization: "Bearer ${NOTIFY_TOKEN}"
   
   # Slack notification
   - name: slack_alerts
     type: slack
-    url: "https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+    url: "${SLACK_WEBHOOK_URL}"   # e.g. export SLACK_WEBHOOK_URL=https://hooks.slack.com/services/...
     enabled: false
     events:
       - scan_error

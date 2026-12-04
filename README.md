@@ -394,7 +394,15 @@ logging:
   level: INFO               # DEBUG / INFO / WARNING / ERROR（--verbose / --quiet が優先）
   file: "./plc_scan.log"    # ログをファイルにも書く（省略可）
   audit_log: "./audit.log"
+  max_size_mb: 20           # ログ・監査ログがこの大きさになったら切り替える（0: 切り替えない）
+  backup_count: 10          # 切り替えた古いファイルを残す数
 ```
+
+ログファイルと監査ログは、`max_size_mb` に達すると `plc_scan.log.1` のように名前を変えて新しいファイルに
+書き始めます（古いものは `.2`、`.3` … と繰り下がり、`backup_count` を超えたものは消えます）。周期実行を
+長く続けてもディスクを使い切りません。既定は 20 MB × 10 世代です。監査ログを長く保存する必要がある場合は、
+`backup_count` を増やすか、古いファイルを別の場所へ移してください。Windows で別のプログラムがファイルを
+開いていて名前を変えられないときは、同じファイルに書き続けます（記録は失われません）。
 
 設定ファイルの検証:
 
@@ -483,9 +491,10 @@ targets:
 
 - **探索は能動的なスキャンです**。範囲内のすべての機器に複数のポートで問い合わせるため、古い機器が不安定になったり、工場の IDS（侵入検知）に検知されたりすることがあります。事前に工場の承認を取ってから実施してください。
 - **出力は機密情報です**。CSV・データベース・ログには PLC の IP・MAC・機種・ファームウェア版・設備の値が入ります（攻撃者にとって価値のある資産台帳です）。本ツールが新しく作るファイル（CSV・レポート・データベース・ログ・監査ログ・`--generate-config` の設定ファイル）は、作成したユーザーだけが読み書きできる権限（600）で作ります（Windows では通常の権限です）。既にあるファイルの権限は変えません。
-- **通知の URL とヘッダはパスワードと同じです**。通知を書いた設定ファイルを他のユーザーも読める場合は警告します（`chmod 600 plc_config.yaml`）。GUI で保存した設定ファイルは最初から 600 です。
+- **通知の URL とヘッダはパスワードと同じです**。環境変数から読む（`url: "${SLACK_WEBHOOK_URL}"`、[設定ファイルでの通知設定](#設定ファイルでの通知設定)）と、設定ファイルに書かずに済みます。設定ファイルに直接書いた通知先があり、そのファイルを他のユーザーも読める場合は警告します（`chmod 600 plc_config.yaml`）。GUI で保存した設定ファイルは最初から 600 です。
 - **通知は https:// を使ってください**。http:// では、通知の内容と `Authorization` ヘッダが暗号化されずに送られます（警告を出します）。通知先がリダイレクトを返しても、たどりません（ヘッダを別のサーバへ送らないため）。最終的な URL を設定してください。
 - 通知は PLC の IP や値を工場の外（Slack・Teams など）へ送ります。送り先は社内の規程で許されたものにしてください。
+- 依存ライブラリは `requirements.lock` でバージョンとハッシュを固定しています。毎週 CI（`.github/workflows/security-audit.yml`）が、固定したバージョンに既知の脆弱性がないかを確かめます。見つかった場合は `requirements.lock` の先頭に書いたコマンドで作り直してください。CI が使う GitHub Actions は Dependabot が毎週更新の PR を作ります。
 - 産業用プロトコル（SLMP・Modbus など）には認証も暗号化もありません。本ツールを動かす PC は PLC のネットワークに直接つながるので、PC 自体を保護し、社内ネットワークと PLC のネットワークをこの PC でつながないでください。
 
 ## 制限事項・注意事項
@@ -673,6 +682,7 @@ docker run --rm -v $(pwd)/plc_scan_results:/app/output plc-scanner \
 - Linux でユーザー ID が 1000 でない場合は、出力フォルダに書き込めるよう `--user "$(id -u):$(id -g)"` を付けてください。
 - 一般ユーザーでは探索の ARP スキャン（root が必要）を行わず、MAC アドレスは ARP キャッシュから取ります。ARP スキャンも行う場合は `--user root --network host`（Linux のみ）で実行してください。
 - 依存ライブラリは `requirements.lock`（バージョンとハッシュを固定）からインストールします。
+- CI がイメージをビルドし、一般ユーザーで動くこと、スキャナーのイメージからシミュレータのイメージを読めることを確かめています。
 
 Docker Composeを使用した環境構築:
 
@@ -819,6 +829,27 @@ notifications:
   - name: teams_alerts
     type: teams
     url: "https://YOUR-WORKFLOW-WEBHOOK-URL"
+```
+
+URL とヘッダの値には `${名前}` と書いて、環境変数の値を使えます。Webhook の URL やトークンを設定ファイルに
+書かずに済むので、設定ファイルを共有・バックアップしても秘密が広まりません（GUI で保存しても `${名前}` の
+まま保存されます）。環境変数が設定されていない通知先があると、設定ファイルのエラーになります（無効にした
+通知先は除く）。`$` だけ（`{}` なし）の部分はそのまま使います。
+
+```yaml
+notifications:
+  - name: slack_alerts
+    type: slack
+    url: "${SLACK_WEBHOOK_URL}"
+  - name: main_webhook
+    type: webhook
+    url: "https://your-server.com/api/notifications"
+    headers:
+      Authorization: "Bearer ${NOTIFY_TOKEN}"
+```
+
+```bash
+export SLACK_WEBHOOK_URL="https://hooks.slack.com/services/..."   # Windows: set SLACK_WEBHOOK_URL=...
 ```
 
 Teams の従来の Incoming Webhook（`outlook.office.com/webhook/...`）は廃止が進んでいます。新しく設定する場合は、Teams のワークフローで発行した Webhook の URL を指定してください。Teams には Adaptive Card 形式で送ります（従来の URL を使う場合は `format: messagecard`）。

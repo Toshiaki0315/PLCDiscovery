@@ -77,6 +77,7 @@ from plc_discovery.config_loader import (
     ConfigLoader,
     generate_config_template,
     log_level_number,
+    log_rotation,
 )
 from plc_discovery.conversion import (  # noqa: F401
     _split_address,
@@ -110,7 +111,7 @@ from plc_discovery.scan_runner import (  # noqa: F401  (status_report_message re
     status_report_message,
 )
 from plc_discovery.thresholds import Threshold, ThresholdMonitor
-from plc_discovery.utils import create_private, get_timestamp, ip_range_error, sorted_addresses, wait_for
+from plc_discovery.utils import PrivateRotatingFileHandler, get_timestamp, ip_range_error, sorted_addresses, wait_for
 
 logger = logging.getLogger(__name__)
 
@@ -873,7 +874,8 @@ def _apply_config_logging(args: argparse.Namespace, config_loader: Optional[Conf
     """
     Apply the config file's logging section: ``level`` (unless --verbose /
     --quiet is given, which win) and ``file`` (log lines are also appended
-    to that file, in ``format``). A log file that cannot be opened is
+    to that file, in ``format``; rotated at ``max_size_mb``, keeping
+    ``backup_count`` old files). A log file that cannot be opened is
     reported and never stops the run.
     """
     if config_loader is None:
@@ -889,8 +891,9 @@ def _apply_config_logging(args: argparse.Namespace, config_loader: Optional[Conf
         try:
             path = Path(str(log_file)).expanduser()
             path.parent.mkdir(parents=True, exist_ok=True)
-            create_private(path)  # a new log file is readable by its owner only
-            handler = logging.FileHandler(path, encoding="utf-8")
+            max_bytes, backup_count = log_rotation(settings)
+            # A new log file (also after a rotation) is readable by its owner only
+            handler = PrivateRotatingFileHandler(path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8")
             handler.setFormatter(
                 logging.Formatter(str(settings.get("format") or "%(asctime)s - %(name)s - %(levelname)s - %(message)s"))
             )
@@ -943,7 +946,8 @@ def _init_audit(args: argparse.Namespace, config_loader: Optional[ConfigLoader])
         configured = config_loader.get_logging_settings().get("audit_log")
         audit_file = str(configured) if configured else None
     if audit_file:
-        init_audit_logger(audit_file, enabled=True)
+        max_bytes, backup_count = log_rotation(config_loader.get_logging_settings() if config_loader else None)
+        init_audit_logger(audit_file, enabled=True, max_bytes=max_bytes, backup_count=backup_count)
         get_audit_logger().log_session_start({"args": vars(args)})
     return audit_file
 

@@ -257,3 +257,53 @@ jobs:
         assert 'network' in config
         print('Config validation passed')
         "
+
+  # Docker images: they build from requirements.lock, run as a user that is
+  # not root, and the scanner image reads a simulator container
+  docker:
+    runs-on: ubuntu-latest
+    # No job runs for long; without a limit a hung step holds it for 6 hours
+    timeout-minutes: 20
+    needs: unit-test
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+    - name: Build the scanner and simulator images
+      run: |
+        docker build --target production -t plc-scanner .
+        docker build --target simulator -t plc-simulators .
+
+    - name: Check that the images do not run as root
+      run: |
+        test "$(docker run --rm --entrypoint id plc-scanner -u)" != "0"
+        test "$(docker run --rm --entrypoint id plc-simulators -u)" != "0"
+        docker run --rm plc-scanner --help > /dev/null
+
+    # As README describes: the output directory mounted at /app/output and
+    # the container run as the host user so that it can write there
+    - name: Scan the simulators from the scanner image
+      run: |
+        docker network create plc-test
+        docker run -d --name simulators --network plc-test plc-simulators
+        docker run --rm --network plc-test --entrypoint python plc-scanner -c "
+        import socket, time
+        for _ in range(60):
+            try:
+                socket.create_connection(('simulators', 1502), 1).close()
+                break
+            except OSError:
+                time.sleep(0.5)
+        else:
+            raise SystemExit('the simulators did not start')
+        "
+        mkdir -p output
+        docker run --rm --network plc-test --user "$(id -u):$(id -g)" -v "$PWD/output:/app/output" \
+          plc-scanner --mode range --target simulators --protocol modbus --port 1502 --device HR --range 0-9
+        ls -l output
+        grep -q "^HR0,.*,OK," output/plc_data_*.csv
+
+    - name: Show the simulator log
+      if: always()
+      run: docker logs simulators || true

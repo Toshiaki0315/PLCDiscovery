@@ -1,0 +1,20 @@
+# Dependabot opens a pull request when an action used by the workflows has
+# a new release: the commit pins (uses: owner/action@<sha> # vN) are updated
+# together with their comment, and CI checks the update before it is merged.
+#
+# Python packages are not updated here: requirements.lock is regenerated
+# with uv (see its header), and the weekly job of
+# .github/workflows/security-audit.yml reports a pinned version with a
+# known vulnerability.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # One pull request for all actions instead of one per action
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci"

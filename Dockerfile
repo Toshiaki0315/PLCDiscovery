@@ -1,7 +1,7 @@
 # PLC Discovery Tool - Docker Image
 # Multi-stage build for optimized image size
 
-FROM python:3.11-slim as base
+FROM python:3.11-slim AS base
 
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -19,7 +19,7 @@ RUN useradd --uid 1000 --user-group --no-create-home --shell /usr/sbin/nologin a
 # ---------------------------------------------------
 # Builder stage: Install Python dependencies
 # ---------------------------------------------------
-FROM base as builder
+FROM base AS builder
 
 # The compiler is needed to build netifaces only: it stays in this stage and
 # is not part of the images that are run
@@ -38,7 +38,7 @@ RUN pip install --prefix=/install --require-hashes -r requirements.lock \
 # ---------------------------------------------------
 # Production stage
 # ---------------------------------------------------
-FROM base as production
+FROM base AS production
 
 # Copy installed packages from builder
 COPY --from=builder /install /usr/local
@@ -69,7 +69,7 @@ CMD ["--help"]
 # ---------------------------------------------------
 # Development stage (includes dev dependencies)
 # ---------------------------------------------------
-FROM base as development
+FROM base AS development
 
 # A compiler for packages without a wheel (development only)
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libffi-dev \
@@ -88,7 +88,7 @@ CMD ["python", "-m", "pytest", "tests/", "-v"]
 # ---------------------------------------------------
 # Simulator stage
 # ---------------------------------------------------
-FROM base as simulator
+FROM base AS simulator
 
 COPY --from=builder /install /usr/local
 

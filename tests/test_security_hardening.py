@@ -230,11 +230,28 @@ def test_lock_file_pins_every_requirement_with_hashes():
     assert required and required <= set(pinned), f"not in requirements.lock: {required - set(pinned)}"
 
 
-def test_ci_token_is_read_only_and_actions_are_pinned_to_commits():
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+@pytest.mark.parametrize("workflow_file", sorted((ROOT / ".github" / "workflows").glob("*.yml")), ids=lambda p: p.name)
+def test_ci_token_is_read_only_and_actions_are_pinned_to_commits(workflow_file):
+    workflow = workflow_file.read_text()
     assert re.search(r"^permissions:\n  contents: read$", workflow, re.M)
     uses = re.findall(r"uses:\s*(\S+)", workflow)
     assert uses and all(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", u) for u in uses), uses
+
+
+def test_dependabot_keeps_the_action_pins_up_to_date():
+    import yaml
+
+    config = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())
+    assert any(u["package-ecosystem"] == "github-actions" for u in config["updates"])
+
+
+def test_docker_images_run_as_a_user_that_is_not_root():
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    stages = re.split(r"^FROM ", dockerfile, flags=re.M)[1:]
+    for name in ("production", "simulator"):
+        stage = next(s for s in stages if s.split("\n")[0].endswith(f" AS {name}"))
+        users = re.findall(r"^USER (\S+)", stage, re.M)
+        assert users and users[-1] not in ("root", "0"), name
 
 
 def test_private_files_are_opened_binary_at_the_descriptor(monkeypatch, tmp_path):
